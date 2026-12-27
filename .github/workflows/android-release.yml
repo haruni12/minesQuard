@@ -123,6 +123,25 @@ jobs:
             echo "::warning::Release keystore secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not all set. Signing with a temporary CI keystore."
           fi
 
+      - name: Verify Firebase config (google-services.json)
+        run: |
+          python3 -c '
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = data.get("project_info", {}).get("project_id", "")
+          pkgs = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
+              for c in data.get("client", [])
+          ]
+          expected = "com.aistudio.minequardalter.kvnrmp"
+          if not project_id:
+              sys.exit("ERROR: project_id is missing in app/google-services.json")
+          if expected not in pkgs:
+              sys.exit(f"ERROR: {expected} not found in app/google-services.json (found: {pkgs})")
+          print(f"OK: Firebase project_id={project_id}, package={expected}")
+          '
+
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
@@ -186,10 +205,18 @@ jobs:
 
           rm -f "$KEYSTORE_PATH"
 
+          echo "=== Verifying release Firebase resources ==="
+          GS_VALUES="app/build/generated/res/processReleaseGoogleServices/values/values.xml"
+          if [ ! -f "$GS_VALUES" ] || ! grep -q 'name="google_app_id"' "$GS_VALUES"; then
+            echo "ERROR: Release Google Services resources missing at $GS_VALUES"
+            exit 1
+          fi
+
           echo "=== Verifying APK zip integrity ==="
           unzip -tq "$OUT_APK"
-          echo "=== Verifying APK alignment ==="
+          echo "=== Verifying APK 4-byte & 16KB page alignment ==="
           "$ZIPALIGN" -c 4 "$OUT_APK"
+          "$ZIPALIGN" -c -P 16 4 "$OUT_APK"
           echo "=== Verifying APK signatures ==="
           "$APKSIGNER" verify --verbose "$OUT_APK"
 
@@ -228,7 +255,7 @@ jobs:
             - File: **`MineQuard-Alter-release.apk`** (single installable APK — **do not unzip**)
             - Size: `${{ steps.apks.outputs.size_mb }}`
             - SHA-256: `${{ steps.apks.outputs.sha256 }}`
-            - Signing: v1 + v2 + v3 (`${{ steps.signing.outputs.mode }}`)
+            - Signing: v2 + v3 (`${{ steps.signing.outputs.mode }}`)
           files: release-outputs/MineQuard-Alter-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
