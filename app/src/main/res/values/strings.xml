@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">MineQuard Alter</string>
+    <string name="nav_overview">Overview</string>
+    <string name="nav_inspections">Inspect</string>
+    <string name="nav_incidents">Incidents</string>
+    <string name="nav_zones">Zones</string>
+    <string name="nav_handover">Handover</string>
+    <string name="nav_settings">Settings</string>
+    <string name="action_new_inspection">New Inspection</string>
+    <string name="action_report_incident">Report Incident</string>
+    <string name="action_add_zone">Add Zone</string>
+    <string name="action_add_shift_note">Add Shift Note</string>
+    <string name="action_emergency_guide">Emergency Guide</string>
+    <string name="action_share_report">Share Report</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_edit">Edit</string>
+</resources>
