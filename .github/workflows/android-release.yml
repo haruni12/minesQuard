@@ -113,6 +113,7 @@ jobs:
               -alias upload \
               -keypass "$TEMP_PASS" \
               -keyalg RSA \
+              -sigalg SHA256withRSA \
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=MineQuard Alter,O=Field Safety,C=US"
@@ -185,12 +186,9 @@ jobs:
           fi
           ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Package, sign (v2+v3), and verify single release APK
+      - name: Package & verify single release APK
         id: apks
         env:
-          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
-          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
           REF_NAME: ${{ github.ref }}
@@ -207,30 +205,14 @@ jobs:
             exit 1
           fi
 
-          if [ "$SIGNING_MODE" = "custom" ]; then
-            export STORE_PASSWORD="$SECRET_STORE_PASSWORD"
-            export KEY_PASSWORD="$SECRET_KEY_PASSWORD"
-          fi
-
           rm -rf "$OUT_DIR"
           mkdir -p "$OUT_DIR"
+          cp "$SRC_APK" "$OUT_APK"
+          rm -f "$KEYSTORE_PATH"
 
           BT=$(ls "$ANDROID_SDK_ROOT/build-tools/" | sort -V | tail -n 1)
           APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BT/apksigner"
           ZIPALIGN="$ANDROID_SDK_ROOT/build-tools/$BT/zipalign"
-
-          "$APKSIGNER" sign \
-            --ks "$KEYSTORE_PATH" \
-            --ks-key-alias upload \
-            --ks-pass env:STORE_PASSWORD \
-            --key-pass env:KEY_PASSWORD \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out "$OUT_APK" \
-            "$SRC_APK"
-
-          rm -f "$KEYSTORE_PATH"
 
           echo "=== Verifying release Firebase resources ==="
           GS_VALUES="app/build/generated/res/processReleaseGoogleServices/values/values.xml"
@@ -282,7 +264,7 @@ jobs:
             - File: **`MineQuard-Alter-release.apk`** (single installable APK — **do not unzip**)
             - Size: `${{ steps.apks.outputs.size_mb }}`
             - SHA-256: `${{ steps.apks.outputs.sha256 }}`
-            - Signing: v2 + v3 (`${{ steps.signing.outputs.mode }}`)
+            - Signing: Gradle v2 (`${{ steps.signing.outputs.mode }}`)
           files: release-outputs/MineQuard-Alter-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
