@@ -261,3 +261,109 @@ test("Worker submits incident and shift note; future timestamps and spoofed supe
     })
   );
 });
+
+test("Supervisor creates zones and resolves incidents; Worker reads site zones/briefings but cannot manage zones or resolve incidents", async () => {
+  await seedSite();
+  const supDb = testEnv.authenticatedContext(SUPERVISOR_UID).firestore();
+  const wrkDb = testEnv.authenticatedContext(WORKER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(WORKER_UID).set({
+      userId: WORKER_UID,
+      displayName: "Underground Worker",
+      role: "WORKER",
+      siteCode: SITE_CODE,
+      supervisorUid: SUPERVISOR_UID,
+      mineSiteName: "Alpha Underground",
+      badgeId: "WRK-01",
+      defaultShift: "MORNING",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // Worker cannot create a zone
+  await assertFails(
+    wrkDb.collection("zones").doc("zone_bad").set({
+      authorUid: WORKER_UID,
+      supervisorUid: SUPERVISOR_UID,
+      siteCode: SITE_CODE,
+      code: "Z-BAD",
+      name: "Unauthorized Zone",
+      sector: "Drift",
+      depthMeters: 100,
+      activeCrewCount: 2,
+      riskLevel: "LOW",
+      notes: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Supervisor creates a zone and Worker can list site zones
+  await assertSucceeds(
+    supDb.collection("zones").doc("zone_1").set({
+      authorUid: SUPERVISOR_UID,
+      supervisorUid: SUPERVISOR_UID,
+      siteCode: SITE_CODE,
+      code: "LVL-2N",
+      name: "Level 2 North Drift",
+      sector: "Extraction",
+      depthMeters: 220,
+      activeCrewCount: 6,
+      riskLevel: "MEDIUM",
+      notes: "Scaling complete",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    wrkDb.collection("zones").where("supervisorUid", "==", SUPERVISOR_UID).get()
+  );
+
+  // Worker submits OPEN incident, cannot self-resolve; Supervisor resolves it
+  await assertSucceeds(
+    wrkDb.collection("incidents").doc("inc_1").set({
+      authorUid: WORKER_UID,
+      supervisorUid: SUPERVISOR_UID,
+      siteCode: SITE_CODE,
+      referenceCode: "INC-2001",
+      title: "Loose Roof Bolt",
+      category: "ROCKFALL",
+      severity: "HIGH",
+      status: "OPEN",
+      zoneName: "Level 2 North Drift",
+      depthMeters: 220,
+      reportedBy: "Underground Worker",
+      description: "Bolt plate loose near header.",
+      immediateAction: "Area cordoned off",
+      submittedByRole: "WORKER",
+      reviewedBySupervisor: false,
+      supervisorName: "",
+      supervisorComment: "",
+      resolutionNote: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    wrkDb.collection("incidents").doc("inc_1").update({
+      status: "RESOLVED",
+      resolutionNote: "Self-resolved",
+      resolvedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(
+    supDb.collection("incidents").doc("inc_1").update({
+      status: "RESOLVED",
+      resolutionNote: "Bolting team secured plate.",
+      resolvedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});

@@ -171,7 +171,15 @@ fun InspectionsScreen(
                                 FilterChip(
                                     selected = onlyPendingReview,
                                     onClick = { onlyPendingReview = !onlyPendingReview },
-                                    label = { Text("Pending Review ($unreviewedCount)") },
+                                    label = {
+                                        Text(
+                                            if (isCurrentUserSupervisor) {
+                                                "Pending Review ($unreviewedCount)"
+                                            } else {
+                                                "Awaiting Sign-off ($unreviewedCount)"
+                                            },
+                                        )
+                                    },
                                 )
                             }
                             InspectionStatus.entries.forEach { st ->
@@ -373,12 +381,13 @@ private fun InspectionDetailPane(
     val context = LocalContext.current
     val safety = MineQuardThemeExtras.safety
     val i = data.inspection
+    val canModify = isCurrentUserSupervisor || !i.reviewedBySupervisor
     var confirmDelete by remember { mutableStateOf(false) }
 
-    if (confirmDelete) {
+    if (confirmDelete && canModify) {
         ConfirmDeleteDialog(
             title = "Delete Inspection?",
-            message = "Remove ${i.referenceCode} for ${i.zoneName} from device storage? This cannot be undone.",
+            message = "Remove ${i.referenceCode} for ${i.zoneName} from site records? This cannot be undone.",
             onConfirm = {
                 confirmDelete = false
                 onDelete()
@@ -410,6 +419,8 @@ private fun InspectionDetailPane(
             },
             onEdit = onEdit,
             onDelete = { confirmDelete = true },
+            canEdit = canModify,
+            canDelete = canModify,
             backTag = "inspection_detail_back",
             pdfTag = "pdf_inspection_button",
             shareTag = "share_inspection_button",

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.LogPriority
 import com.example.data.local.ShiftLogEntity
 import com.example.data.local.ShiftType
+import com.example.data.local.UserRole
 import com.example.data.local.UserSettings
 import com.example.data.local.ZoneEntity
 import com.example.data.repository.EmergencyGuideData
@@ -69,6 +70,8 @@ fun HandoverScreen(
     logs: List<ShiftLogEntity>,
     zones: List<ZoneEntity>,
     settings: UserSettings,
+    currentUserId: String = "",
+    authorUidsById: Map<Long, String> = emptyMap(),
     showAddDialog: Boolean,
     onDismissAddDialog: () -> Unit,
     onAddLog: (ShiftLogEntity) -> Unit,
@@ -80,15 +83,18 @@ fun HandoverScreen(
 ) {
     val context = LocalContext.current
     val safety = MineQuardThemeExtras.safety
+    val isSupervisor = settings.userRole == UserRole.SUPERVISOR
     var shiftFilter by remember { mutableStateOf<ShiftType?>(null) }
+    var roleFilter by remember { mutableStateOf<UserRole?>(null) }
     var onlyPending by remember { mutableStateOf(false) }
     var editingLog by remember { mutableStateOf<ShiftLogEntity?>(null) }
 
-    val filtered = remember(logs, shiftFilter, onlyPending) {
+    val filtered = remember(logs, shiftFilter, roleFilter, onlyPending) {
         logs.filter { log ->
             val matchesShift = shiftFilter == null || log.shift == shiftFilter?.name
+            val matchesRole = roleFilter == null || log.authorRoleType == roleFilter?.name
             val matchesPending = !onlyPending || !log.acknowledged
-            matchesShift && matchesPending
+            matchesShift && matchesRole && matchesPending
         }
     }
 
@@ -156,10 +162,11 @@ fun HandoverScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FilterChip(
-                selected = !onlyPending && shiftFilter == null,
+                selected = !onlyPending && shiftFilter == null && roleFilter == null,
                 onClick = {
                     onlyPending = false
                     shiftFilter = null
+                    roleFilter = null
                 },
                 label = { Text("All (${logs.size})") },
             )
@@ -167,6 +174,20 @@ fun HandoverScreen(
                 selected = onlyPending,
                 onClick = { onlyPending = !onlyPending },
                 label = { Text("Pending (${logs.count { !it.acknowledged }})") },
+            )
+            FilterChip(
+                selected = roleFilter == UserRole.SUPERVISOR,
+                onClick = {
+                    roleFilter = if (roleFilter == UserRole.SUPERVISOR) null else UserRole.SUPERVISOR
+                },
+                label = { Text("Directives (${logs.count { it.authorRoleType == UserRole.SUPERVISOR.name }})") },
+            )
+            FilterChip(
+                selected = roleFilter == UserRole.WORKER,
+                onClick = {
+                    roleFilter = if (roleFilter == UserRole.WORKER) null else UserRole.WORKER
+                },
+                label = { Text("Crew Notes (${logs.count { it.authorRoleType != UserRole.SUPERVISOR.name }})") },
             )
             ShiftType.entries.forEach { shift ->
                 FilterChip(
@@ -180,7 +201,11 @@ fun HandoverScreen(
         if (filtered.isEmpty()) {
             OfflineEmptyState(
                 title = "No Handover Notes",
-                subtitle = "Log safety warnings, blasting schedules, and crew updates so the incoming shift stays informed.",
+                subtitle = if (isSupervisor) {
+                    "Post safety directives, blasting schedules, and shift briefings for underground crew."
+                } else {
+                    "View Supervisor directives or log shift observations so incoming crew stay informed."
+                },
             )
         } else {
             LazyColumn(
@@ -189,13 +214,22 @@ fun HandoverScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(filtered, key = { it.id }) { log ->
+                    val isDirective = log.authorRoleType == UserRole.SUPERVISOR.name
+                    val canModify = isSupervisor ||
+                        (currentUserId.isNotBlank() && authorUidsById[log.id] == currentUserId)
                     val border = when {
                         !log.acknowledged && log.priority == LogPriority.URGENT.name -> safety.danger.copy(alpha = 0.55f)
                         !log.acknowledged && log.priority == LogPriority.WARNING.name -> safety.caution.copy(alpha = 0.5f)
+                        isDirective -> MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                         else -> safety.borderSubtle
                     }
                     SafetyCard(
                         borderColor = border,
+                        containerColor = if (isDirective) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("shift_log_card_${log.id}"),
@@ -222,27 +256,40 @@ fun HandoverScreen(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                 }
-                                Row {
-                                    IconButton(
-                                        onClick = { editingLog = log },
-                                        modifier = Modifier.testTag("edit_shift_log_${log.id}"),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Edit,
-                                            contentDescription = "Edit note",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    IconButton(onClick = { onDeleteLog(log.id) }) {
-                                        Icon(
-                                            Icons.Filled.Delete,
-                                            contentDescription = "Delete note",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                                if (canModify) {
+                                    Row {
+                                        IconButton(
+                                            onClick = { editingLog = log },
+                                            modifier = Modifier.testTag("edit_shift_log_${log.id}"),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Edit,
+                                                contentDescription = "Edit note",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteLog(log.id) },
+                                            modifier = Modifier.testTag("delete_shift_log_${log.id}"),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Delete,
+                                                contentDescription = "Delete note",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                 }
+                            }
+                            if (isDirective) {
+                                Text(
+                                    text = "SUPERVISOR DIRECTIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                             Text(
                                 text = log.message,
@@ -303,23 +350,35 @@ private fun ShiftLogEditorDialog(
     onSave: (ShiftLogEntity) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isSupervisor = settings.userRole == UserRole.SUPERVISOR
     var author by remember(existing) { mutableStateOf(existing?.authorName ?: settings.inspectorName) }
-    var role by remember(existing) { mutableStateOf(existing?.role ?: settings.userRole.label) }
     var shift by remember(existing) { mutableStateOf(ShiftType.from(existing?.shift ?: settings.defaultShift.name)) }
     var zoneName by remember(existing) { mutableStateOf(existing?.zoneName ?: "All Zones") }
     var priority by remember(existing) { mutableStateOf(LogPriority.from(existing?.priority ?: LogPriority.WARNING.name)) }
     var message by remember(existing) { mutableStateOf(existing?.message ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
+    val lockedRoleLabel = existing?.role ?: settings.userRole.label
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "New Shift Handover Note" else "Edit Shift Handover Note") },
+        title = {
+            Text(
+                when {
+                    existing != null -> "Edit Shift Note"
+                    isSupervisor -> "Post Supervisor Directive"
+                    else -> "New Worker Shift Note"
+                },
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(
                         value = author,
                         onValueChange = { author = it },
@@ -327,13 +386,7 @@ private fun ShiftLogEditorDialog(
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedTextField(
-                        value = role,
-                        onValueChange = { role = it },
-                        label = { Text("Role") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
+                    RoleBadge(existing?.authorRoleType ?: settings.userRole.name)
                 }
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     LogPriority.entries.forEachIndexed { idx, p ->
@@ -402,7 +455,7 @@ private fun ShiftLogEditorDialog(
                         ShiftLogEntity(
                             id = existing?.id ?: 0L,
                             authorName = author.trim().ifEmpty { settings.inspectorName.ifBlank { settings.userRole.label } },
-                            role = role.trim().ifEmpty { settings.userRole.label },
+                            role = lockedRoleLabel,
                             authorRoleType = existing?.authorRoleType ?: settings.userRole.name,
                             shift = shift.name,
                             zoneName = zoneName,

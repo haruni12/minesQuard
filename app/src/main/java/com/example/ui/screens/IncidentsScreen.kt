@@ -176,7 +176,15 @@ fun IncidentsScreen(
                                 FilterChip(
                                     selected = onlyPendingReview,
                                     onClick = { onlyPendingReview = !onlyPendingReview },
-                                    label = { Text("Pending Review ($unreviewedCount)") },
+                                    label = {
+                                        Text(
+                                            if (isCurrentUserSupervisor) {
+                                                "Pending Review ($unreviewedCount)"
+                                            } else {
+                                                "Awaiting Sign-off ($unreviewedCount)"
+                                            },
+                                        )
+                                    },
                                 )
                             }
                             IncidentStatus.entries.forEach { st ->
@@ -367,14 +375,16 @@ private fun IncidentDetailPane(
 ) {
     val context = LocalContext.current
     val safety = MineQuardThemeExtras.safety
+    val canModify = isCurrentUserSupervisor ||
+        (!incident.reviewedBySupervisor && incident.status == IncidentStatus.OPEN.name)
     var confirmDelete by remember { mutableStateOf(false) }
     var resolutionDialogOpen by remember { mutableStateOf(false) }
     var resolutionInput by remember(incident.id) { mutableStateOf(incident.resolutionNote) }
 
-    if (confirmDelete) {
+    if (confirmDelete && canModify) {
         ConfirmDeleteDialog(
             title = "Delete Incident?",
-            message = "Permanently remove ${incident.referenceCode} from device storage?",
+            message = "Permanently remove ${incident.referenceCode} from site records?",
             onConfirm = {
                 confirmDelete = false
                 onDelete()
@@ -383,7 +393,7 @@ private fun IncidentDetailPane(
         )
     }
 
-    if (resolutionDialogOpen) {
+    if (resolutionDialogOpen && isCurrentUserSupervisor) {
         AlertDialog(
             onDismissRequest = { resolutionDialogOpen = false },
             title = { Text("Mark Incident Resolved") },
@@ -433,6 +443,8 @@ private fun IncidentDetailPane(
             },
             onEdit = onEdit,
             onDelete = { confirmDelete = true },
+            canEdit = canModify,
+            canDelete = canModify,
             backTag = "incident_detail_back",
             pdfTag = "pdf_incident_button",
             shareTag = "share_incident_button",
@@ -468,30 +480,65 @@ private fun IncidentDetailPane(
             onSubmitReview = onReview,
         )
 
-        // Workflow status stepper
-        SafetyCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Workflow status stepper (Supervisor-only control, Worker read-only progress)
+        if (isCurrentUserSupervisor) {
+            SafetyCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("supervisor_status_control_card"),
             ) {
-                Text("Update Investigation Status", style = MaterialTheme.typography.titleSmall)
-                val current = IncidentStatus.from(incident.status)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    IncidentStatus.entries.forEachIndexed { idx, st ->
-                        SegmentedButton(
-                            selected = current == st,
-                            onClick = {
-                                if (st == IncidentStatus.RESOLVED) {
-                                    resolutionDialogOpen = true
-                                } else {
-                                    onStatusChange(st, incident.resolutionNote)
-                                }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(idx, IncidentStatus.entries.size),
-                        ) {
-                            Text(st.label, maxLines = 1)
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Update Investigation Status", style = MaterialTheme.typography.titleSmall)
+                    val current = IncidentStatus.from(incident.status)
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        IncidentStatus.entries.forEachIndexed { idx, st ->
+                            SegmentedButton(
+                                selected = current == st,
+                                onClick = {
+                                    if (st == IncidentStatus.RESOLVED) {
+                                        resolutionDialogOpen = true
+                                    } else {
+                                        onStatusChange(st, incident.resolutionNote)
+                                    }
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(idx, IncidentStatus.entries.size),
+                            ) {
+                                Text(st.label, maxLines = 1)
+                            }
                         }
                     }
+                }
+            }
+        } else {
+            SafetyCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("worker_investigation_progress_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Investigation Progress", style = MaterialTheme.typography.titleSmall)
+                        IncidentStatusBadge(incident.status)
+                    }
+                    Text(
+                        text = if (canModify) {
+                            "Status updates and hazard sign-off are managed by your Supervisor. You may edit until reviewed."
+                        } else {
+                            "This hazard has been reviewed or updated by your Supervisor and is now locked from editing."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

@@ -83,6 +83,7 @@ fun SettingsScreen(
     ) -> Unit,
     onUpdateThemeMode: (ThemeMode) -> Unit,
     onUpdateThresholds: (Float, Int, Int) -> Unit,
+    onOpenCrew: (() -> Unit)? = null,
     onSignOut: () -> Unit = {},
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit,
@@ -195,6 +196,15 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                        if (!isSupervisor) {
+                            Text(
+                                text = "Linked Supervisor: ${uiState.supervisorName.ifBlank { "Site Supervisor" }}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("settings_linked_supervisor"),
+                            )
+                        }
                         Text(
                             text = if (isSupervisor) {
                                 "Workers who join with this code report all inspections, gas readings, incidents, and shift notes directly to you."
@@ -229,19 +239,33 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Group,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    text = "Registered Crew Directory (${uiState.siteTeam.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Group,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = "Crew Directory (${uiState.siteTeam.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                }
+                                if (onOpenCrew != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenCrew,
+                                        modifier = Modifier.testTag("settings_open_crew_button"),
+                                    ) {
+                                        Text("Open Roster")
+                                    }
+                                }
                             }
                             if (uiState.siteTeam.isEmpty()) {
                                 Text(
@@ -478,16 +502,24 @@ fun SettingsScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Gas Alert Thresholds", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Inspections exceeding these limits are automatically flagged Danger / Fail.",
+                            text = if (isSupervisor) "Site Gas Alert Thresholds" else "Gas Alert Thresholds",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = if (isSupervisor) {
+                                "Site-wide gas limits applied to all crew inspections."
+                            } else {
+                                "Configured by ${uiState.supervisorName.ifBlank { "your Supervisor" }}. Inspections exceeding these limits are flagged Danger / Fail."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = minO2Text,
-                                onValueChange = { minO2Text = it },
+                                onValueChange = { if (isSupervisor) minO2Text = it },
+                                readOnly = !isSupervisor,
                                 label = { Text("O₂ Min %") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
@@ -495,7 +527,8 @@ fun SettingsScreen(
                             )
                             OutlinedTextField(
                                 value = maxCh4Text,
-                                onValueChange = { maxCh4Text = it },
+                                onValueChange = { if (isSupervisor) maxCh4Text = it },
+                                readOnly = !isSupervisor,
                                 label = { Text("CH₄ Max") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
@@ -503,28 +536,33 @@ fun SettingsScreen(
                             )
                             OutlinedTextField(
                                 value = maxCoText,
-                                onValueChange = { maxCoText = it },
+                                onValueChange = { if (isSupervisor) maxCoText = it },
+                                readOnly = !isSupervisor,
                                 label = { Text("CO Max") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                val o2 = minO2Text.toFloatOrNull() ?: settings.minOxygenPercent
-                                val ch4 = maxCh4Text.toIntOrNull() ?: settings.maxMethanePpm
-                                val co = maxCoText.toIntOrNull() ?: settings.maxCoPpm
-                                onUpdateThresholds(o2, ch4, co)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Update Thresholds")
+                        if (isSupervisor) {
+                            OutlinedButton(
+                                onClick = {
+                                    val o2 = minO2Text.toFloatOrNull() ?: settings.minOxygenPercent
+                                    val ch4 = maxCh4Text.toIntOrNull() ?: settings.maxMethanePpm
+                                    val co = maxCoText.toIntOrNull() ?: settings.maxCoPpm
+                                    onUpdateThresholds(o2, ch4, co)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("update_thresholds_button"),
+                            ) {
+                                Text("Update Site Gas Thresholds")
+                            }
                         }
                     }
                 }
 
-                // Exports (PDF + CSV, no "(Room)", no Sample Data / Clear All)
+                // Exports (PDF + CSV)
                 SafetyCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -533,7 +571,7 @@ fun SettingsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Storage, contentDescription = null, tint = safety.safe, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Local Database Storage", style = MaterialTheme.typography.titleMedium)
+                            Text("Site Records & Exports", style = MaterialTheme.typography.titleMedium)
                         }
                         Text(
                             text = "${uiState.zones.size} zones • ${uiState.inspections.size} inspections • ${uiState.incidents.size} incidents • ${uiState.shiftLogs.size} shift notes",

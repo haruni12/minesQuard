@@ -48,6 +48,14 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function isOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalIntRange(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
     function siteDoc(siteCode) {
       return get(/databases/$(database)/documents/sites/$(siteCode));
     }
@@ -55,6 +63,12 @@ service cloud.firestore {
     function siteMatchesSupervisor(siteCode, supervisorUid) {
       return exists(/databases/$(database)/documents/sites/$(siteCode)) &&
              siteDoc(siteCode).data.supervisorUid == supervisorUid;
+    }
+
+    function isSiteMember(supervisorUid) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.supervisorUid == supervisorUid;
     }
 
     // --- Validation Blueprints ---
@@ -80,6 +94,9 @@ service cloud.firestore {
              data.mineSiteName is string && data.mineSiteName.size() >= 1 && data.mineSiteName.size() <= 100 &&
              data.supervisorUid is string && data.supervisorUid.size() >= 1 && data.supervisorUid.size() <= 128 &&
              data.supervisorName is string && data.supervisorName.size() >= 1 && data.supervisorName.size() <= 80 &&
+             isOptionalNumberRange(data, 'minOxygenPercent', 15, 22) &&
+             isOptionalIntRange(data, 'maxMethanePpm', 100, 20000) &&
+             isOptionalIntRange(data, 'maxCoPpm', 5, 500) &&
              isPastOrNow(data.createdAt) &&
              isPastOrNow(data.updatedAt);
     }
@@ -206,7 +223,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 2. Mine Sites (non-PII directory for joining via siteCode)
+    // 2. Mine Sites (non-PII directory for joining via siteCode & site gas thresholds)
     match /sites/{siteCode} {
       allow get: if isSignedIn() && isValidSiteCode(siteCode);
       allow list: if isSignedIn() && resource.data.supervisorUid == request.auth.uid;
@@ -216,7 +233,7 @@ service cloud.firestore {
                        incoming().siteCode == siteCode &&
                        incoming().supervisorUid == request.auth.uid &&
                        incoming().keys().hasAll(['siteCode', 'mineSiteName', 'supervisorUid', 'supervisorName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['siteCode', 'mineSiteName', 'supervisorUid', 'supervisorName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['siteCode', 'mineSiteName', 'supervisorUid', 'supervisorName', 'minOxygenPercent', 'maxMethanePpm', 'maxCoPpm', 'createdAt', 'updatedAt']) &&
                        isValidMineSite(incoming());
 
       allow update: if isSignedIn() &&
@@ -226,30 +243,35 @@ service cloud.firestore {
                        incoming().siteCode == existing().siteCode &&
                        incoming().supervisorUid == existing().supervisorUid &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['mineSiteName', 'supervisorName', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['mineSiteName', 'supervisorName', 'minOxygenPercent', 'maxMethanePpm', 'maxCoPpm', 'updatedAt']);
 
       allow delete: if false;
     }
 
-    // 3. Zones (visible to creator & their linked supervisor)
+    // 3. Zones (Supervisor creates/edits/deletes; all linked site members read)
     match /zones/{zoneId} {
       allow get: if isSignedIn() && isValidId(zoneId) &&
-                    (existing().authorUid == request.auth.uid || existing().supervisorUid == request.auth.uid);
+                    (existing().authorUid == request.auth.uid ||
+                     existing().supervisorUid == request.auth.uid ||
+                     isSiteMember(existing().supervisorUid));
       allow list: if isSignedIn() &&
-                     (resource.data.authorUid == request.auth.uid || resource.data.supervisorUid == request.auth.uid);
+                     (resource.data.authorUid == request.auth.uid ||
+                      resource.data.supervisorUid == request.auth.uid ||
+                      isSiteMember(resource.data.supervisorUid));
 
       allow create: if isSignedIn() &&
                        isValidId(zoneId) &&
                        incoming().authorUid == request.auth.uid &&
+                       incoming().supervisorUid == request.auth.uid &&
                        incoming().keys().hasAll(['authorUid', 'supervisorUid', 'siteCode', 'code', 'name', 'sector', 'depthMeters', 'activeCrewCount', 'riskLevel', 'notes', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['authorUid', 'supervisorUid', 'siteCode', 'code', 'name', 'sector', 'depthMeters', 'activeCrewCount', 'riskLevel', 'lastInspectedAt', 'notes', 'createdAt', 'updatedAt']) &&
                        isValidZone(incoming()) &&
-                       siteMatchesSupervisor(incoming().siteCode, incoming().supervisorUid);
+                       siteMatchesSupervisor(incoming().siteCode, request.auth.uid);
 
       allow update: if isSignedIn() &&
                        isValidId(zoneId) &&
                        isValidZone(incoming()) &&
-                       (existing().authorUid == request.auth.uid || existing().supervisorUid == request.auth.uid) &&
+                       existing().supervisorUid == request.auth.uid &&
                        incoming().authorUid == existing().authorUid &&
                        incoming().supervisorUid == existing().supervisorUid &&
                        incoming().siteCode == existing().siteCode &&
@@ -257,7 +279,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'sector', 'depthMeters', 'activeCrewCount', 'riskLevel', 'lastInspectedAt', 'notes', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(zoneId) &&
-                       (existing().authorUid == request.auth.uid || existing().supervisorUid == request.auth.uid);
+                       existing().supervisorUid == request.auth.uid;
     }
 
     // 4. Inspections (Worker submits to Supervisor; Supervisor reviews & gives feedback)
@@ -274,6 +296,10 @@ service cloud.firestore {
                        incoming().supervisorName == '' &&
                        incoming().supervisorComment == '' &&
                        !('reviewedAt' in incoming()) &&
+                       (
+                         (incoming().supervisorUid == request.auth.uid && incoming().submittedByRole == 'SUPERVISOR') ||
+                         (incoming().supervisorUid != request.auth.uid && incoming().submittedByRole == 'WORKER')
+                       ) &&
                        incoming().keys().hasAll(['authorUid', 'supervisorUid', 'siteCode', 'referenceCode', 'zoneName', 'inspectorName', 'shift', 'overallStatus', 'airQualityStatus', 'oxygenPercent', 'methanePpm', 'coPpm', 'temperatureC', 'humidityPercent', 'summaryNotes', 'items', 'submittedByRole', 'reviewedBySupervisor', 'supervisorName', 'supervisorComment', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['authorUid', 'supervisorUid', 'siteCode', 'referenceCode', 'zoneDocId', 'zoneName', 'inspectorName', 'shift', 'overallStatus', 'airQualityStatus', 'oxygenPercent', 'methanePpm', 'coPpm', 'temperatureC', 'humidityPercent', 'summaryNotes', 'photoUri', 'items', 'submittedByRole', 'reviewedBySupervisor', 'supervisorName', 'supervisorComment', 'reviewedAt', 'createdAt', 'updatedAt']) &&
                        isValidInspection(incoming()) &&
@@ -285,21 +311,26 @@ service cloud.firestore {
                        incoming().authorUid == existing().authorUid &&
                        incoming().supervisorUid == existing().supervisorUid &&
                        incoming().siteCode == existing().siteCode &&
+                       incoming().submittedByRole == existing().submittedByRole &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Action 1: Author edits report content (cannot self-review)
+                         // Action 1: Author edits unreviewed report content (cannot self-review)
                          (existing().authorUid == request.auth.uid &&
+                          !existing().reviewedBySupervisor &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['zoneDocId', 'zoneName', 'inspectorName', 'shift', 'overallStatus', 'airQualityStatus', 'oxygenPercent', 'methanePpm', 'coPpm', 'temperatureC', 'humidityPercent', 'summaryNotes', 'photoUri', 'items', 'updatedAt'])) ||
-                         // Action 2: Supervisor reviews and sends feedback
+                         // Action 2: Supervisor reviews, gives feedback, or updates site record
                          (existing().supervisorUid == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['reviewedBySupervisor', 'supervisorName', 'supervisorComment', 'reviewedAt', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['zoneDocId', 'zoneName', 'inspectorName', 'shift', 'overallStatus', 'airQualityStatus', 'oxygenPercent', 'methanePpm', 'coPpm', 'temperatureC', 'humidityPercent', 'summaryNotes', 'photoUri', 'items', 'reviewedBySupervisor', 'supervisorName', 'supervisorComment', 'reviewedAt', 'updatedAt']))
                        );
 
       allow delete: if isSignedIn() && isValidId(inspectionId) &&
-                       (existing().authorUid == request.auth.uid || existing().supervisorUid == request.auth.uid);
+                       (
+                         existing().supervisorUid == request.auth.uid ||
+                         (existing().authorUid == request.auth.uid && !existing().reviewedBySupervisor)
+                       );
     }
 
-    // 5. Incidents (Worker submits to Supervisor; Supervisor reviews & updates investigation status)
+    // 5. Incidents (Worker reports hazard as OPEN; only Supervisor investigates, updates status & resolves)
     match /incidents/{incidentId} {
       allow get: if isSignedIn() && isValidId(incidentId) &&
                     (existing().authorUid == request.auth.uid || existing().supervisorUid == request.auth.uid);
@@ -313,6 +344,10 @@ service cloud.firestore {
                        incoming().supervisorName == '' &&
                        incoming().supervisorComment == '' &&
                        !('reviewedAt' in incoming()) &&
+                       (
+                         (incoming().supervisorUid == request.auth.uid && incoming().submittedByRole == 'SUPERVISOR') ||
+                         (incoming().supervisorUid != request.auth.uid && incoming().submittedByRole == 'WORKER' && incoming().status == 'OPEN')
+                       ) &&
                        incoming().keys().hasAll(['authorUid', 'supervisorUid', 'siteCode', 'referenceCode', 'title', 'category', 'severity', 'status', 'zoneName', 'depthMeters', 'reportedBy', 'description', 'immediateAction', 'submittedByRole', 'reviewedBySupervisor', 'supervisorName', 'supervisorComment', 'resolutionNote', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['authorUid', 'supervisorUid', 'siteCode', 'referenceCode', 'title', 'category', 'severity', 'status', 'zoneDocId', 'zoneName', 'depthMeters', 'reportedBy', 'description', 'immediateAction', 'photoUri', 'submittedByRole', 'reviewedBySupervisor', 'supervisorName', 'supervisorComment', 'reviewedAt', 'resolvedAt', 'resolutionNote', 'createdAt', 'updatedAt']) &&
                        isValidIncident(incoming()) &&
@@ -324,30 +359,44 @@ service cloud.firestore {
                        incoming().authorUid == existing().authorUid &&
                        incoming().supervisorUid == existing().supervisorUid &&
                        incoming().siteCode == existing().siteCode &&
+                       incoming().submittedByRole == existing().submittedByRole &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Action 1: Author edits report content / status (cannot self-review)
+                         // Action 1: Worker edits own OPEN/unreviewed report content (cannot change status or self-review)
                          (existing().authorUid == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'severity', 'status', 'zoneDocId', 'zoneName', 'depthMeters', 'reportedBy', 'description', 'immediateAction', 'photoUri', 'resolvedAt', 'resolutionNote', 'updatedAt'])) ||
-                         // Action 2: Supervisor reviews, gives feedback, or updates status
+                          !existing().reviewedBySupervisor &&
+                          existing().status == 'OPEN' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'severity', 'zoneDocId', 'zoneName', 'depthMeters', 'reportedBy', 'description', 'immediateAction', 'photoUri', 'updatedAt'])) ||
+                         // Action 2: Supervisor reviews, gives feedback, edits details, or updates investigation status
                          (existing().supervisorUid == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedAt', 'resolutionNote', 'reviewedBySupervisor', 'supervisorName', 'supervisorComment', 'reviewedAt', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'severity', 'zoneDocId', 'zoneName', 'depthMeters', 'reportedBy', 'description', 'immediateAction', 'photoUri', 'status', 'resolvedAt', 'resolutionNote', 'reviewedBySupervisor', 'supervisorName', 'supervisorComment', 'reviewedAt', 'updatedAt']))
                        );
 
       allow delete: if isSignedIn() && isValidId(incidentId) &&
-                       (existing().authorUid == request.auth.uid || existing().supervisorUid == request.auth.uid);
+                       (
+                         existing().supervisorUid == request.auth.uid ||
+                         (existing().authorUid == request.auth.uid && !existing().reviewedBySupervisor && existing().status == 'OPEN')
+                       );
     }
 
-    // 6. Shift Handover Logs (Worker sends notes to Supervisor; Supervisor acknowledges)
+    // 6. Shift Handover Logs (Site-wide briefings & worker shift notes; Supervisor directives visible to site crew)
     match /shift_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) &&
-                    (existing().authorUid == request.auth.uid || existing().supervisorUid == request.auth.uid);
+                    (existing().authorUid == request.auth.uid ||
+                     existing().supervisorUid == request.auth.uid ||
+                     isSiteMember(existing().supervisorUid));
       allow list: if isSignedIn() &&
-                     (resource.data.authorUid == request.auth.uid || resource.data.supervisorUid == request.auth.uid);
+                     (resource.data.authorUid == request.auth.uid ||
+                      resource.data.supervisorUid == request.auth.uid ||
+                      isSiteMember(resource.data.supervisorUid));
 
       allow create: if isSignedIn() &&
                        isValidId(logId) &&
                        incoming().authorUid == request.auth.uid &&
+                       (
+                         (incoming().supervisorUid == request.auth.uid && incoming().authorRoleType == 'SUPERVISOR') ||
+                         (incoming().supervisorUid != request.auth.uid && incoming().authorRoleType == 'WORKER')
+                       ) &&
                        incoming().keys().hasAll(['authorUid', 'supervisorUid', 'siteCode', 'authorName', 'role', 'authorRoleType', 'shift', 'zoneName', 'message', 'priority', 'acknowledged', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['authorUid', 'supervisorUid', 'siteCode', 'authorName', 'role', 'authorRoleType', 'shift', 'zoneName', 'message', 'priority', 'acknowledged', 'createdAt', 'updatedAt']) &&
                        isValidShiftLog(incoming()) &&
@@ -359,13 +408,14 @@ service cloud.firestore {
                        incoming().authorUid == existing().authorUid &&
                        incoming().supervisorUid == existing().supervisorUid &&
                        incoming().siteCode == existing().siteCode &&
+                       incoming().authorRoleType == existing().authorRoleType &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Action 1: Author edits note content or toggles seen
+                         // Action 1: Author edits own note content or toggles seen
                          (existing().authorUid == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'role', 'shift', 'zoneName', 'message', 'priority', 'acknowledged', 'updatedAt'])) ||
-                         // Action 2: Supervisor acknowledges note
-                         (existing().supervisorUid == request.auth.uid &&
+                         // Action 2: Supervisor or site crew member acknowledges incoming note/briefing
+                         ((existing().supervisorUid == request.auth.uid || isSiteMember(existing().supervisorUid)) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged', 'updatedAt']))
                        );
 

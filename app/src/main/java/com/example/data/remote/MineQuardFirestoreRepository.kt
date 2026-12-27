@@ -92,6 +92,38 @@ class MineQuardFirestoreRepository(
         )
     }
 
+    data class ShiftLogFeed(
+        val logs: List<ShiftLogEntity> = emptyList(),
+        val authorUidsById: Map<Long, String> = emptyMap(),
+    )
+
+    fun observeSite(siteCode: String): Flow<MineSiteDoc?> = flow {
+        if (siteCode.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val docRef = db.collection("sites").document(siteCode)
+        emitAll(
+            docRef.snapshots()
+                .map { snap ->
+                    if (!snap.exists()) {
+                        null
+                    } else {
+                        snap.toObject(
+                            MineSiteDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                    }
+                }
+                .catch { error ->
+                    val fsError = extractFirestoreError(error)
+                    if (fsError == null && error is CancellationException) throw error
+                    handleFirestoreError(fsError ?: error, OperationType.GET, docRef.path)
+                    throw error
+                },
+        )
+    }
+
     fun observeSiteTeam(supervisorUid: String): Flow<List<UserAccountDoc>> = flow {
         require(supervisorUid.isNotBlank()) { "Supervisor ID must not be blank." }
         val path = "users"
@@ -154,6 +186,9 @@ class MineQuardFirestoreRepository(
                     "mineSiteName" to cleanSiteName,
                     "supervisorUid" to uid,
                     "supervisorName" to cleanName,
+                    "minOxygenPercent" to 19.5,
+                    "maxMethanePpm" to 1000,
+                    "maxCoPpm" to 25,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
@@ -346,12 +381,47 @@ class MineQuardFirestoreRepository(
         }
     }
 
-    fun observeZones(uid: String, role: UserRole): Flow<List<ZoneEntity>> = flow {
-        val field = filterFieldFor(role)
+    suspend fun updateSiteThresholds(
+        account: UserAccountDoc,
+        minOxygen: Float,
+        maxMethane: Int,
+        maxCo: Int,
+    ): Result<Unit> {
+        val siteCode = account.siteCode
+        val docPath = "sites/$siteCode"
+        return try {
+            val uid = requireUserId()
+            require(UserRole.from(account.role) == UserRole.SUPERVISOR) {
+                "Only Supervisors can change site gas alert thresholds."
+            }
+            check(uid == account.supervisorUid && siteCode.isNotBlank()) {
+                "Site supervisor credentials mismatch."
+            }
+            val safeO2 = minOxygen.toDouble().coerceIn(16.0, 20.9)
+            val safeCh4 = maxMethane.coerceIn(100, 10000)
+            val safeCo = maxCo.coerceIn(5, 200)
+            db.collection("sites").document(siteCode).update(
+                mapOf(
+                    "minOxygenPercent" to safeO2,
+                    "maxMethanePpm" to safeCh4,
+                    "maxCoPpm" to safeCo,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeZones(account: UserAccountDoc): Flow<List<ZoneEntity>> = flow {
         val path = "zones"
         emitAll(
             db.collection(path)
-                .whereEqualTo(field, uid)
+                .whereEqualTo("supervisorUid", account.supervisorUid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ZoneDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -359,7 +429,7 @@ class MineQuardFirestoreRepository(
                         .sortedBy { it.code }
                 }
                 .catch { error ->
-                    logStreamErrorIfActive(uid, path, error)
+                    logStreamErrorIfActive(account.userId, path, error)
                     throw error
                 },
         )
@@ -403,20 +473,24 @@ class MineQuardFirestoreRepository(
         )
     }
 
-    fun observeShiftLogs(uid: String, role: UserRole): Flow<List<ShiftLogEntity>> = flow {
-        val field = filterFieldFor(role)
+    fun observeShiftLogs(account: UserAccountDoc): Flow<ShiftLogFeed> = flow {
         val path = "shift_logs"
         emitAll(
             db.collection(path)
-                .whereEqualTo(field, uid)
+                .whereEqualTo("supervisorUid", account.supervisorUid)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(ShiftLogDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .map { doc -> doc.toEntity() }
-                        .sortedByDescending { it.createdAt }
+                    val docs = snap.toObjects(ShiftLogDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val authorMap = mutableMapOf<Long, String>()
+                    val entities = docs.map { doc ->
+                        val entity = doc.toEntity()
+                        authorMap[entity.id] = doc.authorUid
+                        entity
+                    }.sortedByDescending { it.createdAt }
+                    ShiftLogFeed(logs = entities, authorUidsById = authorMap)
                 }
                 .catch { error ->
-                    logStreamErrorIfActive(uid, path, error)
+                    logStreamErrorIfActive(account.userId, path, error)
                     throw error
                 },
         )
@@ -426,6 +500,9 @@ class MineQuardFirestoreRepository(
         var docPath = "zones"
         return try {
             val uid = requireUserId()
+            require(UserRole.from(account.role) == UserRole.SUPERVISOR) {
+                "Only Supervisors can create or modify underground zones."
+            }
             val cleanCode = zone.code.trim().uppercase().take(24)
             val cleanName = zone.name.trim().take(120)
             require(cleanCode.isNotEmpty() && cleanName.isNotEmpty()) { "Zone code and name are required." }
@@ -483,11 +560,14 @@ class MineQuardFirestoreRepository(
         }
     }
 
-    suspend fun deleteZone(zone: ZoneEntity): Result<Unit> {
+    suspend fun deleteZone(account: UserAccountDoc, zone: ZoneEntity): Result<Unit> {
         val docId = docIdFor(zone.id) ?: return Result.failure(IllegalArgumentException("Zone not found."))
         val path = "zones/$docId"
         return try {
             requireUserId()
+            require(UserRole.from(account.role) == UserRole.SUPERVISOR) {
+                "Only Supervisors can delete underground zones."
+            }
             db.collection("zones").document(docId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -587,6 +667,9 @@ class MineQuardFirestoreRepository(
         val path = "inspections/$docId"
         return try {
             requireUserId()
+            require(UserRole.from(account.role) == UserRole.SUPERVISOR) {
+                "Only Supervisors can review inspections."
+            }
             db.collection("inspections").document(docId).update(
                 mapOf(
                     "reviewedBySupervisor" to true,
@@ -624,6 +707,7 @@ class MineQuardFirestoreRepository(
         var docPath = "incidents"
         return try {
             val uid = requireUserId()
+            val isSupervisor = UserRole.from(account.role) == UserRole.SUPERVISOR
             val cleanTitle = incident.title.trim().take(160)
             val cleanDesc = incident.description.trim().take(4000)
             require(cleanTitle.isNotEmpty() && cleanDesc.isNotEmpty()) { "Title and description are required." }
@@ -633,7 +717,11 @@ class MineQuardFirestoreRepository(
             }.take(32)
             val zoneDocId = docIdFor(incident.zoneId)
             val safePhoto = incident.photoUri?.takeIf { it.isNotBlank() && it.length <= 500 }
-            val safeStatus = IncidentStatus.from(incident.status).name
+            val safeStatus = if (isSupervisor) {
+                IncidentStatus.from(incident.status).name
+            } else {
+                IncidentStatus.OPEN.name
+            }
 
             val existingDocId = docIdFor(incident.id)
             val docRef = if (existingDocId != null) {
@@ -647,7 +735,6 @@ class MineQuardFirestoreRepository(
                 "title" to cleanTitle,
                 "category" to IncidentCategory.from(incident.category).name,
                 "severity" to IncidentSeverity.from(incident.severity).name,
-                "status" to safeStatus,
                 "zoneDocId" to zoneDocId,
                 "zoneName" to incident.zoneName.trim().ifEmpty { "Underground Zone" }.take(120),
                 "depthMeters" to incident.depthMeters.coerceIn(0, 10000),
@@ -655,11 +742,16 @@ class MineQuardFirestoreRepository(
                 "description" to cleanDesc,
                 "immediateAction" to incident.immediateAction.trim().take(2000),
                 "photoUri" to safePhoto,
-                "resolutionNote" to incident.resolutionNote.trim().take(2000),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            if (safeStatus == IncidentStatus.RESOLVED.name) {
-                baseFields["resolvedAt"] = FieldValue.serverTimestamp()
+            if (isSupervisor || existingDocId == null) {
+                baseFields["status"] = safeStatus
+            }
+            if (isSupervisor) {
+                baseFields["resolutionNote"] = incident.resolutionNote.trim().take(2000)
+                if (safeStatus == IncidentStatus.RESOLVED.name) {
+                    baseFields["resolvedAt"] = FieldValue.serverTimestamp()
+                }
             }
 
             if (existingDocId == null) {
@@ -671,6 +763,7 @@ class MineQuardFirestoreRepository(
                 baseFields["reviewedBySupervisor"] = false
                 baseFields["supervisorName"] = ""
                 baseFields["supervisorComment"] = ""
+                baseFields["resolutionNote"] = if (isSupervisor) incident.resolutionNote.trim().take(2000) else ""
                 baseFields["createdAt"] = FieldValue.serverTimestamp()
                 docRef.set(baseFields.filterValues { it != null }).await()
             } else {
@@ -694,6 +787,9 @@ class MineQuardFirestoreRepository(
         val path = "incidents/$docId"
         return try {
             requireUserId()
+            require(UserRole.from(account.role) == UserRole.SUPERVISOR) {
+                "Only Supervisors can review incidents."
+            }
             db.collection("incidents").document(docId).update(
                 mapOf(
                     "reviewedBySupervisor" to true,
@@ -713,6 +809,7 @@ class MineQuardFirestoreRepository(
     }
 
     suspend fun updateIncidentStatus(
+        account: UserAccountDoc,
         incident: IncidentEntity,
         newStatus: IncidentStatus,
         resolutionNote: String,
@@ -721,6 +818,9 @@ class MineQuardFirestoreRepository(
         val path = "incidents/$docId"
         return try {
             requireUserId()
+            require(UserRole.from(account.role) == UserRole.SUPERVISOR) {
+                "Only Supervisors can update investigation status."
+            }
             val payload = mutableMapOf<String, Any>(
                 "status" to newStatus.name,
                 "resolutionNote" to resolutionNote.trim().take(2000),
@@ -760,6 +860,12 @@ class MineQuardFirestoreRepository(
             val uid = requireUserId()
             val cleanMessage = log.message.trim().take(3000)
             require(cleanMessage.isNotEmpty()) { "Message is required." }
+            val roleType = UserRole.from(account.role)
+            val lockedRoleLabel = if (roleType == UserRole.SUPERVISOR) {
+                "Supervisor"
+            } else {
+                account.jobTitle.trim().ifEmpty { UserRole.WORKER.label }
+            }.take(60)
 
             val existingDocId = docIdFor(log.id)
             val docRef = if (existingDocId != null) {
@@ -776,8 +882,8 @@ class MineQuardFirestoreRepository(
                         "supervisorUid" to account.supervisorUid,
                         "siteCode" to account.siteCode,
                         "authorName" to log.authorName.trim().ifEmpty { account.displayName }.take(80),
-                        "role" to log.role.trim().ifEmpty { UserRole.from(account.role).label }.take(60),
-                        "authorRoleType" to UserRole.from(account.role).name,
+                        "role" to lockedRoleLabel,
+                        "authorRoleType" to roleType.name,
                         "shift" to ShiftType.from(log.shift).name,
                         "zoneName" to log.zoneName.trim().ifEmpty { "All Zones" }.take(120),
                         "message" to cleanMessage,
@@ -791,7 +897,7 @@ class MineQuardFirestoreRepository(
                 docRef.update(
                     mapOf(
                         "authorName" to log.authorName.trim().ifEmpty { account.displayName }.take(80),
-                        "role" to log.role.trim().ifEmpty { UserRole.from(account.role).label }.take(60),
+                        "role" to lockedRoleLabel,
                         "shift" to ShiftType.from(log.shift).name,
                         "zoneName" to log.zoneName.trim().ifEmpty { "All Zones" }.take(120),
                         "message" to cleanMessage,

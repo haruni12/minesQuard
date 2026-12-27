@@ -34,6 +34,9 @@ data class MineSiteDoc(
     val mineSiteName: String = "",
     val supervisorUid: String = "",
     val supervisorName: String = "",
+    val minOxygenPercent: Double = 19.5,
+    val maxMethanePpm: Long = 1000L,
+    val maxCoPpm: Long = 25L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )

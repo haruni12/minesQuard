@@ -523,6 +523,8 @@ fun DetailActionToolbar(
     onShareText: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    canEdit: Boolean = true,
+    canDelete: Boolean = true,
     backTag: String = "detail_back_button",
     editTag: String = "detail_edit_button",
     deleteTag: String = "detail_delete_button",
@@ -572,24 +574,28 @@ fun DetailActionToolbar(
                     )
                 }
             }
-            IconButton(
-                onClick = onEdit,
-                modifier = Modifier.testTag(editTag),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Edit,
-                    contentDescription = "Edit",
-                )
+            if (canEdit) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag(editTag),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Edit",
+                    )
+                }
             }
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag(deleteTag),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Delete,
-                    contentDescription = "Delete",
-                    tint = safety.danger,
-                )
+            if (canDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag(deleteTag),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = "Delete",
+                        tint = safety.danger,
+                    )
+                }
             }
         }
     }

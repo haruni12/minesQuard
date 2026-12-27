@@ -31,6 +31,9 @@
         "mineSiteName": { "type": "string", "description": "Display name of the mine site." },
         "supervisorUid": { "type": "string", "description": "UID of the supervisor who owns this site." },
         "supervisorName": { "type": "string", "description": "Display name of the supervisor." },
+        "minOxygenPercent": { "type": "number", "description": "Optional minimum safe oxygen percentage set by supervisor." },
+        "maxMethanePpm": { "type": "integer", "description": "Optional maximum safe methane ppm set by supervisor." },
+        "maxCoPpm": { "type": "integer", "description": "Optional maximum safe CO ppm set by supervisor." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
       },

@@ -26,11 +26,12 @@ import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.AddModerator
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SupervisorAccount
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.IncidentEntity
+import com.example.data.local.IncidentStatus
 import com.example.data.local.InspectionWithItems
 import com.example.data.local.ShiftLogEntity
 import com.example.data.local.UserRole
@@ -75,6 +77,7 @@ import com.example.ui.components.ReviewStatusPill
 import com.example.ui.components.SafetyCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SeverityBadge
+import com.example.ui.components.StatusBadge
 import com.example.ui.components.incidentCategoryIcon
 import com.example.ui.theme.MineQuardThemeExtras
 import java.util.Locale
@@ -88,6 +91,7 @@ fun DashboardScreen(
     onOpenIncidents: () -> Unit,
     onOpenZones: () -> Unit,
     onOpenHandover: () -> Unit,
+    onOpenCrew: () -> Unit,
     onSelectInspection: (Long) -> Unit,
     onSelectIncident: (Long) -> Unit,
     onAcknowledgeLog: (ShiftLogEntity) -> Unit,
@@ -96,6 +100,12 @@ fun DashboardScreen(
 ) {
     val summary = uiState.summary
     val safety = MineQuardThemeExtras.safety
+    val isSupervisor = uiState.settings.userRole == UserRole.SUPERVISOR
+    val latestFeedbackComment = uiState.incidents.firstOrNull {
+        it.reviewedBySupervisor && it.supervisorComment.isNotBlank()
+    }?.supervisorComment ?: uiState.inspections.firstOrNull {
+        it.inspection.reviewedBySupervisor && it.inspection.supervisorComment.isNotBlank()
+    }?.inspection?.supervisorComment
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWide = maxWidth >= 700.dp
@@ -108,12 +118,16 @@ fun DashboardScreen(
             item {
                 HeroBannerCard(
                     mineSiteName = uiState.settings.mineSiteName,
+                    siteCode = uiState.settings.siteCode,
                     inspectorName = uiState.settings.inspectorName,
+                    supervisorName = uiState.supervisorName,
                     userRole = uiState.settings.userRole,
                     defaultShift = uiState.settings.defaultShift.label,
                     totalCrew = summary.totalCrewUnderground,
+                    registeredCrewCount = uiState.siteTeam.size,
                     onNewInspection = onNewInspection,
                     onReportIncident = onReportIncident,
+                    onOpenCrew = onOpenCrew,
                     isWide = isWide,
                 )
             }
@@ -125,16 +139,28 @@ fun DashboardScreen(
                 )
             }
 
-            if (uiState.settings.userRole == UserRole.SUPERVISOR &&
-                (summary.pendingWorkerReportsCount > 0 || summary.unacknowledgedLogsCount > 0)
-            ) {
-                item {
+            item {
+                if (isSupervisor) {
                     SupervisorInboxCard(
+                        siteCode = uiState.settings.siteCode,
+                        crewCount = uiState.siteTeam.size,
                         unreviewedInspections = summary.unreviewedInspectionsCount,
                         unreviewedIncidents = summary.unreviewedIncidentsCount,
                         unackedLogs = summary.unacknowledgedLogsCount,
                         onOpenInspections = onOpenInspections,
                         onOpenIncidents = onOpenIncidents,
+                        onOpenHandover = onOpenHandover,
+                        onOpenCrew = onOpenCrew,
+                    )
+                } else {
+                    WorkerShiftCard(
+                        supervisorName = uiState.supervisorName,
+                        siteCode = uiState.settings.siteCode,
+                        pendingReviewCount = summary.pendingWorkerReportsCount,
+                        reviewedCount = uiState.inspections.count { it.inspection.reviewedBySupervisor } +
+                            uiState.incidents.count { it.reviewedBySupervisor },
+                        latestSupervisorComment = latestFeedbackComment,
+                        onOpenInspections = onOpenInspections,
                         onOpenHandover = onOpenHandover,
                     )
                 }
@@ -164,6 +190,7 @@ fun DashboardScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             KpiGrid(
+                                isSupervisor = isSupervisor,
                                 openIncidents = summary.openIncidentsCount,
                                 criticalOpen = summary.criticalOpenCount,
                                 inspectionsToday = summary.inspectionsTodayCount,
@@ -194,24 +221,36 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            SectionHeader("Recent Incidents", "See all", onOpenIncidents)
+                            SectionHeader(
+                                title = if (isSupervisor) "Site Incident Queue" else "My Reported Hazards",
+                                actionLabel = "See all",
+                                onAction = onOpenIncidents,
+                            )
                             uiState.incidents.take(3).forEach { incident ->
                                 CompactIncidentRow(incident, onClick = { onSelectIncident(incident.id) })
                             }
                             if (uiState.incidents.isEmpty()) {
-                                EmptyInlineHint("No incidents logged yet.")
+                                EmptyInlineHint(
+                                    if (isSupervisor) "No crew incidents logged on this site." else "No underground hazards reported by you yet.",
+                                )
                             }
                         }
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            SectionHeader("Recent Inspections", "See all", onOpenInspections)
+                            SectionHeader(
+                                title = if (isSupervisor) "Recent Crew Checks" else "My Recent Checks",
+                                actionLabel = "See all",
+                                onAction = onOpenInspections,
+                            )
                             uiState.inspections.take(3).forEach { data ->
                                 CompactInspectionRow(data, onClick = { onSelectInspection(data.inspection.id) })
                             }
                             if (uiState.inspections.isEmpty()) {
-                                EmptyInlineHint("No safety inspections logged yet.")
+                                EmptyInlineHint(
+                                    if (isSupervisor) "No crew inspections logged yet." else "No safety inspections logged by you yet.",
+                                )
                             }
                         }
                     }
@@ -219,6 +258,7 @@ fun DashboardScreen(
             } else {
                 item {
                     KpiGrid(
+                        isSupervisor = isSupervisor,
                         openIncidents = summary.openIncidentsCount,
                         criticalOpen = summary.criticalOpenCount,
                         inspectionsToday = summary.inspectionsTodayCount,
@@ -240,10 +280,18 @@ fun DashboardScreen(
                 }
 
                 item {
-                    SectionHeader("Recent Incidents", "View all", onOpenIncidents)
+                    SectionHeader(
+                        title = if (isSupervisor) "Site Incident Queue" else "My Reported Hazards",
+                        actionLabel = "View all",
+                        onAction = onOpenIncidents,
+                    )
                 }
                 if (uiState.incidents.isEmpty()) {
-                    item { EmptyInlineHint("No underground incidents reported yet.") }
+                    item {
+                        EmptyInlineHint(
+                            if (isSupervisor) "No crew incidents reported yet." else "No underground hazards reported by you yet.",
+                        )
+                    }
                 } else {
                     items(count = minOf(3, uiState.incidents.size)) { idx ->
                         val incident = uiState.incidents[idx]
@@ -252,7 +300,11 @@ fun DashboardScreen(
                 }
 
                 item {
-                    SectionHeader("Recent Inspections", "View all", onOpenInspections)
+                    SectionHeader(
+                        title = if (isSupervisor) "Recent Crew Checks" else "My Recent Checks",
+                        actionLabel = "View all",
+                        onAction = onOpenInspections,
+                    )
                 }
                 if (uiState.inspections.isEmpty()) {
                     item { EmptyInlineHint("Start a safety inspection to track gas & ground conditions.") }
@@ -273,14 +325,15 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.OfflinePin,
+                        imageVector = Icons.Filled.CloudDone,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                         tint = safety.safe,
                     )
                     Spacer(Modifier.width(6.dp))
+                    val siteTag = uiState.settings.siteCode.ifBlank { "Site" }
                     Text(
-                        text = "${uiState.zones.size} zones • ${uiState.inspections.size} inspections • ${uiState.incidents.size} incidents stored locally",
+                        text = "$siteTag • ${uiState.zones.size} zones • ${uiState.inspections.size} checks • ${uiState.incidents.size} incidents",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -294,14 +347,19 @@ fun DashboardScreen(
 @Composable
 private fun HeroBannerCard(
     mineSiteName: String,
+    siteCode: String,
     inspectorName: String,
+    supervisorName: String,
     userRole: UserRole,
     defaultShift: String,
     totalCrew: Int,
+    registeredCrewCount: Int,
     onNewInspection: () -> Unit,
     onReportIncident: () -> Unit,
+    onOpenCrew: () -> Unit,
     isWide: Boolean,
 ) {
+    val isSupervisor = userRole == UserRole.SUPERVISOR
     val previewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_mine_hero_1798364351023)
     } else {
@@ -316,7 +374,7 @@ private fun HeroBannerCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isWide) 196.dp else 218.dp),
+                .height(if (isWide) 202.dp else 224.dp),
         ) {
             AsyncImage(
                 model = R.drawable.img_mine_hero_1798364351023,
@@ -347,9 +405,15 @@ private fun HeroBannerCard(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    StatusBadge(
+                        text = if (isSupervisor) "Supervisor Command" else "Field Worker",
+                        contentColor = if (isSupervisor) Color(0xFFFEF3C7) else Color(0xFFBAE6FD),
+                        containerColor = if (isSupervisor) Color(0x66B45309) else Color(0x660369A1),
+                        icon = if (isSupervisor) Icons.Filled.SupervisorAccount else Icons.Filled.Engineering,
+                    )
                     Surface(
                         color = Color(0x661E293B),
                         shape = RoundedCornerShape(999.dp),
@@ -366,7 +430,11 @@ private fun HeroBannerCard(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "$totalCrew underground",
+                                text = if (isSupervisor) {
+                                    "$registeredCrewCount crew • $totalCrew active"
+                                } else {
+                                    if (siteCode.isNotBlank()) "Site $siteCode" else "$totalCrew underground"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFF8FAFC),
                             )
@@ -384,13 +452,17 @@ private fun HeroBannerCard(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = if (inspectorName.isNotBlank()) {
-                            "$defaultShift Shift • ${userRole.label} • $inspectorName"
+                        text = if (isSupervisor) {
+                            val namePart = inspectorName.ifBlank { "Site Supervisor" }
+                            "$namePart • $defaultShift Shift • Site ${siteCode.ifBlank { "—" }}"
                         } else {
-                            "$defaultShift Shift • ${userRole.label}"
+                            val supLabel = supervisorName.ifBlank { "Site Supervisor" }
+                            "${inspectorName.ifBlank { "Worker" }} • Reporting to $supLabel"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color(0xFFCBD5E1),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
@@ -398,35 +470,68 @@ private fun HeroBannerCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
-                        onClick = onNewInspection,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("hero_new_inspection_button"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFF59E0B),
-                            contentColor = Color(0xFF0F172A),
-                        ),
-                        shape = MaterialTheme.shapes.small,
-                    ) {
-                        Icon(Icons.Filled.AddModerator, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Inspect", maxLines = 1, fontWeight = FontWeight.Bold)
-                    }
-                    FilledTonalButton(
-                        onClick = onReportIncident,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("hero_report_incident_button"),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = Color(0x33EF4444),
-                            contentColor = Color(0xFFFECACA),
-                        ),
-                        shape = MaterialTheme.shapes.small,
-                    ) {
-                        Icon(Icons.Filled.ReportProblem, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Incident", maxLines = 1, fontWeight = FontWeight.Bold)
+                    if (isSupervisor) {
+                        Button(
+                            onClick = onOpenCrew,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("hero_crew_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF59E0B),
+                                contentColor = Color(0xFF0F172A),
+                            ),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Crew ($registeredCrewCount)", maxLines = 1, fontWeight = FontWeight.Bold)
+                        }
+                        FilledTonalButton(
+                            onClick = onNewInspection,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("hero_new_inspection_button"),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = Color(0x3338BDF8),
+                                contentColor = Color(0xFFE0F2FE),
+                            ),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Icon(Icons.Filled.AddModerator, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Site Check", maxLines = 1, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = onNewInspection,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("hero_new_inspection_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF59E0B),
+                                contentColor = Color(0xFF0F172A),
+                            ),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Icon(Icons.Filled.AddModerator, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Run Gas Check", maxLines = 1, fontWeight = FontWeight.Bold)
+                        }
+                        FilledTonalButton(
+                            onClick = onReportIncident,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("hero_report_incident_button"),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = Color(0x33EF4444),
+                                contentColor = Color(0xFFFECACA),
+                            ),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Icon(Icons.Filled.ReportProblem, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Report Hazard", maxLines = 1, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -489,14 +594,18 @@ private fun MineStatusBanner(
 
 @Composable
 private fun SupervisorInboxCard(
+    siteCode: String,
+    crewCount: Int,
     unreviewedInspections: Int,
     unreviewedIncidents: Int,
     unackedLogs: Int,
     onOpenInspections: () -> Unit,
     onOpenIncidents: () -> Unit,
     onOpenHandover: () -> Unit,
+    onOpenCrew: () -> Unit,
 ) {
     val safety = MineQuardThemeExtras.safety
+    val totalPending = unreviewedInspections + unreviewedIncidents + unackedLogs
     SafetyCard(
         borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
@@ -507,24 +616,37 @@ private fun SupervisorInboxCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = Icons.Filled.SupervisorAccount,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = "Supervisor Inbox",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SupervisorAccount,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Supervisor Command Inbox",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (siteCode.isNotBlank()) {
+                    RefCodePill(siteCode)
+                }
             }
             Text(
-                text = "Underground updates waiting for your review and feedback.",
+                text = if (totalPending > 0) {
+                    "$totalPending crew submissions awaiting your sign-off and feedback."
+                } else {
+                    "All crew submissions reviewed. Manage your roster ($crewCount) or post a shift briefing."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -568,6 +690,120 @@ private fun SupervisorInboxCard(
                     ) {
                         Text("$unackedLogs Notes", maxLines = 1)
                     }
+                }
+                if (totalPending == 0) {
+                    FilledTonalButton(
+                        onClick = onOpenCrew,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("inbox_crew_button"),
+                    ) {
+                        Text("Crew Roster ($crewCount)", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenHandover,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("inbox_briefing_button"),
+                    ) {
+                        Text("Post Briefing", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkerShiftCard(
+    supervisorName: String,
+    siteCode: String,
+    pendingReviewCount: Int,
+    reviewedCount: Int,
+    latestSupervisorComment: String?,
+    onOpenInspections: () -> Unit,
+    onOpenHandover: () -> Unit,
+) {
+    val safety = MineQuardThemeExtras.safety
+    SafetyCard(
+        borderColor = safety.info.copy(alpha = 0.45f),
+        containerColor = safety.infoContainer.copy(alpha = 0.35f),
+        modifier = Modifier.testTag("worker_shift_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Engineering,
+                        contentDescription = null,
+                        tint = safety.info,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Field Worker Assignment",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = safety.info,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (siteCode.isNotBlank()) {
+                    RefCodePill(siteCode)
+                }
+            }
+            Text(
+                text = "Supervisor: ${supervisorName.ifBlank { "Site Supervisor" }} • $pendingReviewCount awaiting review • $reviewedCount signed off",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!latestSupervisorComment.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Latest Supervisor note: \"$latestSupervisorComment\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onOpenInspections,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("worker_my_checks_button"),
+                ) {
+                    Text("My Checks ($reviewedCount/${reviewedCount + pendingReviewCount})", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onOpenHandover,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("worker_briefings_button"),
+                ) {
+                    Text("Shift Briefings", maxLines = 1)
                 }
             }
         }
@@ -646,6 +882,7 @@ private fun UrgentHandoverCard(
 
 @Composable
 private fun KpiGrid(
+    isSupervisor: Boolean,
     openIncidents: Int,
     criticalOpen: Int,
     inspectionsToday: Int,
@@ -661,7 +898,7 @@ private fun KpiGrid(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             KpiStatCard(
-                label = "Open Incidents",
+                label = if (isSupervisor) "Site Open Incidents" else "My Open Hazards",
                 value = openIncidents.toString(),
                 accentColor = if (openIncidents > 0) safety.caution else safety.safe,
                 icon = Icons.Filled.ReportProblem,
@@ -671,7 +908,7 @@ private fun KpiGrid(
                     .testTag("kpi_open_incidents"),
             )
             KpiStatCard(
-                label = "Critical Hazards",
+                label = if (isSupervisor) "Critical Site Risks" else "My Critical Hazards",
                 value = criticalOpen.toString(),
                 accentColor = if (criticalOpen > 0) safety.danger else safety.safe,
                 icon = Icons.Filled.Error,
@@ -686,7 +923,7 @@ private fun KpiGrid(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             KpiStatCard(
-                label = "Checks (24h)",
+                label = if (isSupervisor) "Site Checks (24h)" else "My Checks (24h)",
                 value = inspectionsToday.toString(),
                 accentColor = safety.info,
                 icon = Icons.AutoMirrored.Filled.Assignment,
@@ -696,7 +933,7 @@ private fun KpiGrid(
                     .testTag("kpi_inspections_today"),
             )
             KpiStatCard(
-                label = "Active Zones",
+                label = if (isSupervisor) "Managed Zones" else "Site Zones",
                 value = activeZones.toString(),
                 accentColor = MaterialTheme.colorScheme.primary,
                 icon = Icons.Filled.Layers,

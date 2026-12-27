@@ -68,6 +68,7 @@ data class IncidentDraftPrefill(
 fun IncidentFormScreen(
     zones: List<ZoneEntity>,
     settings: UserSettings,
+    isCurrentUserSupervisor: Boolean = true,
     existing: IncidentEntity? = null,
     prefill: IncidentDraftPrefill? = null,
     onSave: (IncidentEntity) -> Unit,
@@ -98,7 +99,15 @@ fun IncidentFormScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (existing == null) "Report Safety Incident" else "Edit ${existing.referenceCode}") },
+                title = {
+                    Text(
+                        if (existing == null) {
+                            if (isCurrentUserSupervisor) "Report Safety Incident" else "Report Underground Hazard"
+                        } else {
+                            "Edit ${existing.referenceCode}"
+                        },
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onCancel) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -153,7 +162,7 @@ fun IncidentFormScreen(
                                 }
                             }
                         }
-                        if (existing != null) {
+                        if (existing != null && isCurrentUserSupervisor) {
                             Text("Status", style = MaterialTheme.typography.labelLarge)
                             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                                 IncidentStatus.entries.forEachIndexed { idx, st ->

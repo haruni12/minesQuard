@@ -75,6 +75,9 @@ fun ZonesScreen(
     zones: List<ZoneEntity>,
     inspections: List<InspectionWithItems>,
     incidents: List<IncidentEntity>,
+    isCurrentUserSupervisor: Boolean,
+    supervisorName: String,
+    siteCode: String,
     selectedZoneId: Long?,
     onSelectZone: (Long?) -> Unit,
     onSaveZone: (ZoneEntity) -> Unit,
@@ -85,6 +88,7 @@ fun ZonesScreen(
     onOpenIncident: (Long) -> Unit,
     showEditorFor: ZoneEntity?,
     showNewZoneDialog: Boolean,
+    onNewZoneRequest: () -> Unit,
     onDismissDialog: () -> Unit,
     onEditZoneRequest: (ZoneEntity) -> Unit,
     modifier: Modifier = Modifier,
@@ -92,7 +96,7 @@ fun ZonesScreen(
     val maxDepth = remember(zones) { (zones.maxOfOrNull { it.depthMeters } ?: 100).coerceAtLeast(1) }
     val selectedZone = remember(zones, selectedZoneId) { zones.find { it.id == selectedZoneId } }
 
-    if (showNewZoneDialog || showEditorFor != null) {
+    if (isCurrentUserSupervisor && (showNewZoneDialog || showEditorFor != null)) {
         ZoneEditorDialog(
             existing = showEditorFor,
             onSave = {
@@ -112,6 +116,8 @@ fun ZonesScreen(
                 zone = selectedZone,
                 zoneInspections = inspections.filter { it.inspection.zoneId == selectedZone.id },
                 zoneIncidents = incidents.filter { it.zoneId == selectedZone.id },
+                isCurrentUserSupervisor = isCurrentUserSupervisor,
+                supervisorName = supervisorName,
                 showBack = true,
                 onBack = { onSelectZone(null) },
                 onEdit = { onEditZoneRequest(selectedZone) },
@@ -133,8 +139,14 @@ fun ZonesScreen(
                 ) {
                     if (zones.isEmpty()) {
                         OfflineEmptyState(
-                            title = "No Mine Zones Defined",
-                            subtitle = "Add shafts, drifts, stopes, and pump stations to track depth, crew count, and risk levels.",
+                            title = if (isCurrentUserSupervisor) "No Mine Zones Defined" else "No Zones Configured Yet",
+                            subtitle = if (isCurrentUserSupervisor) {
+                                "Add shafts, drifts, stopes, and pump stations to track depth, crew count, and risk levels."
+                            } else {
+                                "Your Supervisor (${supervisorName.ifBlank { "Site Supervisor" }}) hasn't configured underground zones for ${siteCode.ifBlank { "this site" }} yet."
+                            },
+                            actionLabel = if (isCurrentUserSupervisor) "Add First Zone" else null,
+                            onAction = if (isCurrentUserSupervisor) onNewZoneRequest else null,
                         )
                     } else {
                         LazyColumn(
@@ -144,6 +156,22 @@ fun ZonesScreen(
                         ) {
                             item {
                                 ZonesSummaryStrip(zones = zones, incidents = incidents)
+                            }
+                            if (!isCurrentUserSupervisor) {
+                                item {
+                                    SafetyCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("worker_zones_readonly_notice"),
+                                    ) {
+                                        Text(
+                                            text = "Zone layout is managed by ${supervisorName.ifBlank { "your Supervisor" }}. Select any zone to run a gas check or report a hazard.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
+                                }
                             }
                             items(zones, key = { it.id }) { zone ->
                                 val openInc = incidents.count {
@@ -181,6 +209,8 @@ fun ZonesScreen(
                                 zone = toShow,
                                 zoneInspections = inspections.filter { it.inspection.zoneId == toShow.id },
                                 zoneIncidents = incidents.filter { it.zoneId == toShow.id },
+                                isCurrentUserSupervisor = isCurrentUserSupervisor,
+                                supervisorName = supervisorName,
                                 showBack = false,
                                 onBack = {},
                                 onEdit = { onEditZoneRequest(toShow) },
@@ -327,6 +357,8 @@ private fun ZoneDetailPane(
     zone: ZoneEntity,
     zoneInspections: List<InspectionWithItems>,
     zoneIncidents: List<IncidentEntity>,
+    isCurrentUserSupervisor: Boolean,
+    supervisorName: String,
     showBack: Boolean,
     onBack: () -> Unit,
     onEdit: () -> Unit,
@@ -339,7 +371,7 @@ private fun ZoneDetailPane(
     val safety = MineQuardThemeExtras.safety
     var confirmDelete by remember { mutableStateOf(false) }
 
-    if (confirmDelete) {
+    if (confirmDelete && isCurrentUserSupervisor) {
         ConfirmDeleteDialog(
             title = "Delete Zone?",
             message = "Remove ${zone.name} (${zone.code})? Historical inspections and incidents will remain readable.",
@@ -364,9 +396,18 @@ private fun ZoneDetailPane(
             onBack = onBack,
             onEdit = onEdit,
             onDelete = { confirmDelete = true },
+            canEdit = isCurrentUserSupervisor,
+            canDelete = isCurrentUserSupervisor,
             editTag = "edit_zone_button",
             deleteTag = "delete_zone_button",
         )
+        if (!isCurrentUserSupervisor) {
+            Text(
+                text = "Configured by Supervisor (${supervisorName.ifBlank { "Site Supervisor" }})",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(zone.name, style = MaterialTheme.typography.headlineMedium)

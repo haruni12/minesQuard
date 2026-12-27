@@ -18,6 +18,7 @@ import com.example.data.local.UserRole
 import com.example.data.local.UserSettings
 import com.example.data.local.ZoneEntity
 import com.example.data.remote.MineQuardFirestoreRepository
+import com.example.data.remote.MineSiteDoc
 import com.example.data.remote.UserAccountDoc
 import com.example.data.remote.extractFirestoreError
 import com.example.ui.theme.ThemeMode
@@ -71,16 +72,20 @@ enum class MineSafetyState(val label: String, val subtitle: String) {
 
 data class MineQuardUiState(
     val isLoading: Boolean = true,
+    val currentUserId: String = "",
     val accountState: AccountGateState = AccountGateState.Loading,
     val isSubmittingAccount: Boolean = false,
     val accountError: String? = null,
     val accountProfile: UserAccountDoc? = null,
+    val siteInfo: MineSiteDoc? = null,
+    val supervisorName: String = "",
     val siteTeam: List<UserAccountDoc> = emptyList(),
     val settings: UserSettings = UserSettings(),
     val zones: List<ZoneEntity> = emptyList(),
     val inspections: List<InspectionWithItems> = emptyList(),
     val incidents: List<IncidentEntity> = emptyList(),
     val shiftLogs: List<ShiftLogEntity> = emptyList(),
+    val shiftLogAuthorIds: Map<Long, String> = emptyMap(),
     val summary: DashboardSummary = DashboardSummary(),
 )
 
@@ -88,8 +93,9 @@ private data class SiteDataSnapshot(
     val zones: List<ZoneEntity> = emptyList(),
     val inspections: List<InspectionWithItems> = emptyList(),
     val incidents: List<IncidentEntity> = emptyList(),
-    val shiftLogs: List<ShiftLogEntity> = emptyList(),
+    val shiftLogFeed: MineQuardFirestoreRepository.ShiftLogFeed = MineQuardFirestoreRepository.ShiftLogFeed(),
     val siteTeam: List<UserAccountDoc> = emptyList(),
+    val siteInfo: MineSiteDoc? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -127,9 +133,25 @@ class MineQuardViewModel(
         if (gate !is AccountGateState.Ready) {
             flowOf(SiteDataSnapshot())
         } else {
-            val role = UserRole.from(gate.account.role)
+            val account = gate.account
+            val role = UserRole.from(account.role)
+            val siteMetaFlow = combine(
+                if (role == UserRole.SUPERVISOR) {
+                    repository.observeSiteTeam(currentUserId).catch { error ->
+                        handleStreamException(error, "team roster")
+                        emit(emptyList())
+                    }
+                } else {
+                    flowOf(emptyList())
+                },
+                repository.observeSite(account.siteCode).catch { error ->
+                    handleStreamException(error, "site info")
+                    emit(null)
+                },
+            ) { team, site -> team to site }
+
             combine(
-                repository.observeZones(currentUserId, role).catch { error ->
+                repository.observeZones(account).catch { error ->
                     handleStreamException(error, "zones")
                     emit(emptyList())
                 },
@@ -141,20 +163,20 @@ class MineQuardViewModel(
                     handleStreamException(error, "incidents")
                     emit(emptyList())
                 },
-                repository.observeShiftLogs(currentUserId, role).catch { error ->
+                repository.observeShiftLogs(account).catch { error ->
                     handleStreamException(error, "shift notes")
-                    emit(emptyList())
+                    emit(MineQuardFirestoreRepository.ShiftLogFeed())
                 },
-                if (role == UserRole.SUPERVISOR) {
-                    repository.observeSiteTeam(currentUserId).catch { error ->
-                        handleStreamException(error, "team roster")
-                        emit(emptyList())
-                    }
-                } else {
-                    flowOf(emptyList())
-                },
-            ) { zones, inspections, incidents, logs, team ->
-                SiteDataSnapshot(zones, inspections, incidents, logs, team)
+                siteMetaFlow,
+            ) { zones, inspections, incidents, logFeed, (team, siteInfo) ->
+                SiteDataSnapshot(
+                    zones = zones,
+                    inspections = inspections,
+                    incidents = incidents,
+                    shiftLogFeed = logFeed,
+                    siteTeam = team,
+                    siteInfo = siteInfo,
+                )
             }
         }
     }
@@ -167,6 +189,7 @@ class MineQuardViewModel(
         _accountError,
     ) { gate, localSettings, data, submitting, errorMsg ->
         val readyAccount = (gate as? AccountGateState.Ready)?.account
+        val siteInfo = data.siteInfo
         val mergedSettings = if (readyAccount != null) {
             localSettings.copy(
                 userRole = UserRole.from(readyAccount.role),
@@ -175,26 +198,41 @@ class MineQuardViewModel(
                 supervisorUid = readyAccount.supervisorUid,
                 inspectorName = readyAccount.displayName,
                 badgeId = readyAccount.badgeId,
-                mineSiteName = readyAccount.mineSiteName,
+                mineSiteName = siteInfo?.mineSiteName?.takeIf { it.isNotBlank() } ?: readyAccount.mineSiteName,
                 defaultShift = ShiftType.from(readyAccount.defaultShift),
+                minOxygenPercent = siteInfo?.minOxygenPercent?.toFloat() ?: localSettings.minOxygenPercent,
+                maxMethanePpm = siteInfo?.maxMethanePpm?.toInt() ?: localSettings.maxMethanePpm,
+                maxCoPpm = siteInfo?.maxCoPpm?.toInt() ?: localSettings.maxCoPpm,
             )
         } else {
             localSettings.copy(hasSelectedRole = false)
         }
 
-        val summary = computeSummary(data.zones, data.inspections, data.incidents, data.shiftLogs)
+        val resolvedSupervisorName = when {
+            readyAccount != null && UserRole.from(readyAccount.role) == UserRole.SUPERVISOR ->
+                readyAccount.displayName
+            !siteInfo?.supervisorName.isNullOrBlank() -> siteInfo?.supervisorName ?: "Site Supervisor"
+            else -> "Site Supervisor"
+        }
+
+        val logs = data.shiftLogFeed.logs
+        val summary = computeSummary(data.zones, data.inspections, data.incidents, logs)
         MineQuardUiState(
             isLoading = gate is AccountGateState.Loading,
+            currentUserId = currentUserId,
             accountState = gate,
             isSubmittingAccount = submitting,
             accountError = errorMsg,
             accountProfile = readyAccount,
+            siteInfo = siteInfo,
+            supervisorName = resolvedSupervisorName,
             siteTeam = data.siteTeam,
             settings = mergedSettings,
             zones = data.zones,
             inspections = data.inspections,
             incidents = data.incidents,
-            shiftLogs = data.shiftLogs,
+            shiftLogs = logs,
+            shiftLogAuthorIds = data.shiftLogFeed.authorUidsById,
             summary = summary,
         )
     }.stateIn(
@@ -335,6 +373,10 @@ class MineQuardViewModel(
             emitMessage("Please finish setting up your account first.")
             return
         }
+        if (UserRole.from(account.role) != UserRole.SUPERVISOR) {
+            emitMessage("Only Supervisors can create or edit underground zones.")
+            return
+        }
         viewModelScope.launch {
             val result = repository.saveZone(account, zone)
             result.onSuccess { id ->
@@ -347,8 +389,13 @@ class MineQuardViewModel(
     }
 
     fun deleteZone(zone: ZoneEntity, onDone: () -> Unit = {}) {
+        val account = currentAccount() ?: return
+        if (UserRole.from(account.role) != UserRole.SUPERVISOR) {
+            emitMessage("Only Supervisors can delete underground zones.")
+            return
+        }
         viewModelScope.launch {
-            val result = repository.deleteZone(zone)
+            val result = repository.deleteZone(account, zone)
             result.onSuccess {
                 _events.emit("Zone deleted")
                 onDone()
@@ -429,8 +476,13 @@ class MineQuardViewModel(
         newStatus: IncidentStatus,
         resolutionNote: String = incident.resolutionNote,
     ) {
+        val account = currentAccount() ?: return
+        if (UserRole.from(account.role) != UserRole.SUPERVISOR) {
+            emitMessage("Only Supervisors can change investigation status.")
+            return
+        }
         viewModelScope.launch {
-            val result = repository.updateIncidentStatus(incident, newStatus, resolutionNote)
+            val result = repository.updateIncidentStatus(account, incident, newStatus, resolutionNote)
             result.onSuccess {
                 _events.emit("Status updated to ${newStatus.label}")
             }.onFailure { err ->
@@ -511,6 +563,10 @@ class MineQuardViewModel(
 
     fun markInspectionReviewed(inspection: InspectionEntity, comment: String) {
         val account = currentAccount() ?: return
+        if (UserRole.from(account.role) != UserRole.SUPERVISOR) {
+            emitMessage("Only Supervisors can review safety inspections.")
+            return
+        }
         viewModelScope.launch {
             val result = repository.markInspectionReviewed(account, inspection, comment)
             result.onSuccess {
@@ -523,6 +579,10 @@ class MineQuardViewModel(
 
     fun markIncidentReviewed(incident: IncidentEntity, comment: String) {
         val account = currentAccount() ?: return
+        if (UserRole.from(account.role) != UserRole.SUPERVISOR) {
+            emitMessage("Only Supervisors can review incidents.")
+            return
+        }
         viewModelScope.launch {
             val result = repository.markIncidentReviewed(account, incident, comment)
             result.onSuccess {
@@ -571,9 +631,19 @@ class MineQuardViewModel(
     }
 
     fun updateThresholds(minOxygen: Float, maxMethane: Int, maxCo: Int) {
+        val account = currentAccount() ?: return
+        if (UserRole.from(account.role) != UserRole.SUPERVISOR) {
+            emitMessage("Only your Supervisor can modify site gas alert thresholds.")
+            return
+        }
         viewModelScope.launch {
+            val result = repository.updateSiteThresholds(account, minOxygen, maxMethane, maxCo)
             preferences.updateThresholds(minOxygen, maxMethane, maxCo)
-            _events.emit("Gas alert thresholds updated")
+            result.onSuccess {
+                _events.emit("Site gas alert thresholds updated")
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not sync gas alert thresholds")
+            }
         }
     }
 

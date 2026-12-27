@@ -19,12 +19,14 @@ import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Layers
@@ -73,6 +75,7 @@ import com.example.data.local.UserRole
 import com.example.data.local.ZoneEntity
 import com.example.data.remote.AccountRegistrationDraft
 import com.example.ui.components.RoleBadge
+import com.example.ui.screens.CrewScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EmergencyGuideDialog
 import com.example.ui.screens.HandoverScreen
@@ -88,21 +91,37 @@ import com.example.ui.theme.MineQuardThemeExtras
 import kotlinx.coroutines.flow.SharedFlow
 
 enum class MainTab(
-    val label: String,
-    val title: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
-    OVERVIEW("Overview", "MineQuard Alter", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
-    INSPECTIONS("Inspect", "Safety Inspections", Icons.AutoMirrored.Filled.Assignment, Icons.AutoMirrored.Outlined.Assignment),
-    INCIDENTS("Incidents", "Incidents & Hazards", Icons.Filled.ReportProblem, Icons.Outlined.ReportProblem),
-    ZONES("Zones", "Underground Zones", Icons.Filled.Layers, Icons.Outlined.Layers),
-    HANDOVER("Handover", "Shift Handover", Icons.Filled.Forum, Icons.Outlined.Forum),
+    OVERVIEW(Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+    INSPECTIONS(Icons.AutoMirrored.Filled.Assignment, Icons.AutoMirrored.Outlined.Assignment),
+    INCIDENTS(Icons.Filled.ReportProblem, Icons.Outlined.ReportProblem),
+    ZONES(Icons.Filled.Layers, Icons.Outlined.Layers),
+    HANDOVER(Icons.Filled.Forum, Icons.Outlined.Forum),
+    ;
+
+    fun labelFor(role: UserRole): String = when (this) {
+        OVERVIEW -> if (role == UserRole.SUPERVISOR) "Command" else "Field"
+        INSPECTIONS -> if (role == UserRole.SUPERVISOR) "Reviews" else "Inspect"
+        INCIDENTS -> if (role == UserRole.SUPERVISOR) "Incidents" else "Hazards"
+        ZONES -> "Zones"
+        HANDOVER -> if (role == UserRole.SUPERVISOR) "Briefings" else "Handover"
+    }
+
+    fun titleFor(role: UserRole): String = when (this) {
+        OVERVIEW -> if (role == UserRole.SUPERVISOR) "Supervisor Command" else "Field Operations"
+        INSPECTIONS -> if (role == UserRole.SUPERVISOR) "Crew Inspections" else "My Gas Checks"
+        INCIDENTS -> if (role == UserRole.SUPERVISOR) "Incident Dispatch" else "Hazard Reports"
+        ZONES -> if (role == UserRole.SUPERVISOR) "Zone Control" else "Mine Zones"
+        HANDOVER -> if (role == UserRole.SUPERVISOR) "Crew Briefings" else "Shift Handover"
+    }
 }
 
 private sealed interface ActiveOverlay {
     data object None : ActiveOverlay
     data object Settings : ActiveOverlay
+    data object Crew : ActiveOverlay
     data class InspectionForm(
         val existing: InspectionWithItems? = null,
         val preselectedZoneId: Long? = null,
@@ -290,10 +309,26 @@ fun MineQuardApp(
                 onUpdateProfile = viewModel::updateProfile,
                 onUpdateThemeMode = viewModel::updateThemeMode,
                 onUpdateThresholds = viewModel::updateThresholds,
+                onOpenCrew = if (isCurrentUserSupervisor) {
+                    { overlay = ActiveOverlay.Crew }
+                } else {
+                    null
+                },
                 onSignOut = onSignOut,
                 onShowMessage = viewModel::emitMessage,
                 onBack = { overlay = ActiveOverlay.None },
             )
+            return
+        }
+        is ActiveOverlay.Crew -> {
+            if (isCurrentUserSupervisor) {
+                CrewScreen(
+                    uiState = uiState,
+                    onBack = { overlay = ActiveOverlay.None },
+                )
+            } else {
+                overlay = ActiveOverlay.None
+            }
             return
         }
         is ActiveOverlay.InspectionForm -> {
@@ -318,6 +353,7 @@ fun MineQuardApp(
             IncidentFormScreen(
                 zones = uiState.zones,
                 settings = uiState.settings,
+                isCurrentUserSupervisor = isCurrentUserSupervisor,
                 existing = currentOverlay.existing,
                 prefill = currentOverlay.prefill,
                 onSave = { incident ->
@@ -339,10 +375,10 @@ fun MineQuardApp(
         val useNavRail = maxWidth >= 600.dp
         val fabLabel = when (currentTab) {
             MainTab.OVERVIEW -> null
-            MainTab.INSPECTIONS -> "Inspect"
-            MainTab.INCIDENTS -> "Report"
-            MainTab.ZONES -> "Add Zone"
-            MainTab.HANDOVER -> "Shift Note"
+            MainTab.INSPECTIONS -> if (isCurrentUserSupervisor) "Site Check" else "Gas Check"
+            MainTab.INCIDENTS -> if (isCurrentUserSupervisor) "Log Incident" else "Report Hazard"
+            MainTab.ZONES -> if (isCurrentUserSupervisor) "Add Zone" else null
+            MainTab.HANDOVER -> if (isCurrentUserSupervisor) "Post Briefing" else "Shift Note"
         }
 
         val onFabClick: () -> Unit = {
@@ -351,8 +387,10 @@ fun MineQuardApp(
                 MainTab.INSPECTIONS -> overlay = ActiveOverlay.InspectionForm()
                 MainTab.INCIDENTS -> overlay = ActiveOverlay.IncidentForm()
                 MainTab.ZONES -> {
-                    editingZone = null
-                    showNewZoneDialog = true
+                    if (isCurrentUserSupervisor) {
+                        editingZone = null
+                        showNewZoneDialog = true
+                    }
                 }
                 MainTab.HANDOVER -> showAddShiftLogDialog = true
             }
@@ -372,18 +410,45 @@ fun MineQuardApp(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Shield,
+                                imageVector = if (isCurrentUserSupervisor) {
+                                    Icons.Filled.SupervisorAccount
+                                } else {
+                                    Icons.Filled.Engineering
+                                },
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = if (isCurrentUserSupervisor) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MineQuardThemeExtras.safety.info
+                                },
                                 modifier = Modifier.size(22.dp),
                             )
-                            Text(
-                                text = currentTab.title,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Column {
+                                Text(
+                                    text = currentTab.titleFor(currentRole),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val siteMeta = listOfNotNull(
+                                    uiState.settings.siteCode.takeIf { it.isNotBlank() }?.let { "Site $it" },
+                                    if (!isCurrentUserSupervisor && uiState.supervisorName.isNotBlank()) {
+                                        "Sup: ${uiState.supervisorName}"
+                                    } else {
+                                        null
+                                    },
+                                ).joinToString(" • ")
+                                if (siteMeta.isNotBlank()) {
+                                    Text(
+                                        text = siteMeta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     },
                     actions = {
@@ -393,6 +458,22 @@ fun MineQuardApp(
                                 .padding(end = 4.dp)
                                 .testTag("topbar_role_badge"),
                         )
+                        if (isCurrentUserSupervisor) {
+                            IconButton(
+                                onClick = { overlay = ActiveOverlay.Crew },
+                                modifier = Modifier.testTag("topbar_crew_button"),
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (uiState.siteTeam.isNotEmpty()) {
+                                            Badge { Text(uiState.siteTeam.size.toString()) }
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Filled.Groups, contentDescription = "Crew Roster")
+                                }
+                            }
+                        }
                         IconButton(
                             onClick = { overlay = ActiveOverlay.Settings },
                             modifier = Modifier.testTag("topbar_settings_button"),
@@ -410,6 +491,7 @@ fun MineQuardApp(
                         MainTab.entries.forEach { tab ->
                             val selected = currentTab == tab
                             val badgeCount = badgeFor(tab, uiState.summary, currentRole)
+                            val label = tab.labelFor(currentRole)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { currentTab = tab },
@@ -423,13 +505,13 @@ fun MineQuardApp(
                                     ) {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label,
+                                            contentDescription = label,
                                         )
                                     }
                                 },
                                 label = {
                                     Text(
-                                        text = tab.label,
+                                        text = label,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -478,6 +560,7 @@ fun MineQuardApp(
                         MainTab.entries.forEach { tab ->
                             val selected = currentTab == tab
                             val badgeCount = badgeFor(tab, uiState.summary, currentRole)
+                            val label = tab.labelFor(currentRole)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { currentTab = tab },
@@ -491,11 +574,11 @@ fun MineQuardApp(
                                     ) {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label,
+                                            contentDescription = label,
                                         )
                                     }
                                 },
-                                label = { Text(tab.label, maxLines = 1) },
+                                label = { Text(label, maxLines = 1) },
                                 modifier = Modifier.testTag("rail_${tab.name.lowercase()}"),
                             )
                         }
@@ -518,6 +601,9 @@ fun MineQuardApp(
                             onOpenIncidents = { currentTab = MainTab.INCIDENTS },
                             onOpenZones = { currentTab = MainTab.ZONES },
                             onOpenHandover = { currentTab = MainTab.HANDOVER },
+                            onOpenCrew = {
+                                if (isCurrentUserSupervisor) overlay = ActiveOverlay.Crew
+                            },
                             onSelectInspection = { id ->
                                 selectedInspectionId = id
                                 currentTab = MainTab.INSPECTIONS
@@ -569,6 +655,9 @@ fun MineQuardApp(
                             zones = uiState.zones,
                             inspections = uiState.inspections,
                             incidents = uiState.incidents,
+                            isCurrentUserSupervisor = isCurrentUserSupervisor,
+                            supervisorName = uiState.supervisorName,
+                            siteCode = uiState.settings.siteCode,
                             selectedZoneId = selectedZoneId,
                             onSelectZone = { selectedZoneId = it },
                             onSaveZone = viewModel::saveZone,
@@ -594,17 +683,27 @@ fun MineQuardApp(
                             },
                             showEditorFor = editingZone,
                             showNewZoneDialog = showNewZoneDialog,
+                            onNewZoneRequest = {
+                                if (isCurrentUserSupervisor) {
+                                    editingZone = null
+                                    showNewZoneDialog = true
+                                }
+                            },
                             onDismissDialog = {
                                 showNewZoneDialog = false
                                 editingZone = null
                             },
-                            onEditZoneRequest = { zone -> editingZone = zone },
+                            onEditZoneRequest = { zone ->
+                                if (isCurrentUserSupervisor) editingZone = zone
+                            },
                         )
 
                         MainTab.HANDOVER -> HandoverScreen(
                             logs = uiState.shiftLogs,
                             zones = uiState.zones,
                             settings = uiState.settings,
+                            currentUserId = uiState.currentUserId,
+                            authorUidsById = uiState.shiftLogAuthorIds,
                             showAddDialog = showAddShiftLogDialog,
                             onDismissAddDialog = { showAddShiftLogDialog = false },
                             onAddLog = viewModel::addShiftLog,
