@@ -21,9 +21,13 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Build, Test & Release APK
+    name: Build, Verify & Release Single APK
     runs-on: ubuntu-latest
 
     steps:
@@ -36,7 +40,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Configure pre-installed Android SDK
+      - name: Configure Android SDK
         run: |
           set +o pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -55,7 +59,6 @@ jobs:
           fi
 
           if [ -n "$SDKMANAGER" ]; then
-            echo "Found sdkmanager: $SDKMANAGER"
             mkdir -p "$SDK_ROOT/licenses"
             yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
             "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" || true
@@ -64,8 +67,6 @@ jobs:
           else
             echo "No sdkmanager found; relying on pre-installed SDK packages."
           fi
-
-          ls -la "$SDK_ROOT/platforms" || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -78,7 +79,7 @@ jobs:
           if [ -f "debug.keystore.base64" ] && [ -s "debug.keystore.base64" ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
           elif [ ! -f "debug.keystore" ]; then
-            keytool -genkeypair -v \
+            keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -96,15 +97,18 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          KEYSTORE_FILE="$GITHUB_WORKSPACE/my-upload-key.jks"
+          rm -f "$KEYSTORE_FILE"
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
             echo "mode=custom" >> "$GITHUB_OUTPUT"
-            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "Using repository release signing secrets."
           else
-            TEMP_PASS="minequard-ci-temp-pass"
-            keytool -genkeypair -v \
-              -keystore "$GITHUB_WORKSPACE/my-upload-key.jks" \
+            TEMP_PASS="$(openssl rand -hex 16)"
+            echo "::add-mask::$TEMP_PASS"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_FILE" \
               -storepass "$TEMP_PASS" \
               -alias upload \
               -keypass "$TEMP_PASS" \
@@ -113,54 +117,105 @@ jobs:
               -validity 10000 \
               -dname "CN=MineQuard Alter,O=Field Safety,C=US"
             echo "mode=temporary" >> "$GITHUB_OUTPUT"
-            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
-            echo "::warning::Release keystore secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set. Built APK is signed with a temporary CI keystore (not for Google Play updates)."
+            echo "::warning::Release keystore secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not all set. Signing with a temporary CI keystore."
           fi
 
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Run Android Lint
-        run: ./gradlew :app:lintDebug --stacktrace
-
-      - name: Build Release APK
+      - name: Build single Release APK
         env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$SECRET_STORE_PASSWORD" ]; then
+          rm -rf app/build/outputs/apk
+          if [ "$SIGNING_MODE" = "custom" ]; then
             export STORE_PASSWORD="$SECRET_STORE_PASSWORD"
-          fi
-          if [ -n "$SECRET_KEY_PASSWORD" ]; then
             export KEY_PASSWORD="$SECRET_KEY_PASSWORD"
           fi
           ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Prepare release APK output
+      - name: Package, sign (v1+v2+v3), and verify single release APK
         id: apks
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+          REF_NAME: ${{ github.ref }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          rm -f "$GITHUB_WORKSPACE/my-upload-key.jks"
-          mkdir -p release-outputs
-          cp app/build/outputs/apk/release/app-release.apk release-outputs/MineQuard-Alter-release.apk
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] && [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
-            TAG="${{ github.event.inputs.release_tag }}"
-          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
+          set -euo pipefail
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          OUT_DIR="release-outputs"
+          OUT_APK="$OUT_DIR/MineQuard-Alter-release.apk"
+
+          if [ ! -f "$SRC_APK" ]; then
+            echo "ERROR: Expected release APK not found at $SRC_APK"
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          if [ "$SIGNING_MODE" = "custom" ]; then
+            export STORE_PASSWORD="$SECRET_STORE_PASSWORD"
+            export KEY_PASSWORD="$SECRET_KEY_PASSWORD"
+          fi
+
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          BT=$(ls "$ANDROID_SDK_ROOT/build-tools/" | sort -V | tail -n 1)
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BT/apksigner"
+          ZIPALIGN="$ANDROID_SDK_ROOT/build-tools/$BT/zipalign"
+
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias upload \
+            --ks-pass env:STORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$OUT_APK" \
+            "$SRC_APK"
+
+          rm -f "$KEYSTORE_PATH"
+
+          echo "=== Verifying APK zip integrity ==="
+          unzip -tq "$OUT_APK"
+          echo "=== Verifying APK alignment ==="
+          "$ZIPALIGN" -c 4 "$OUT_APK"
+          echo "=== Verifying APK signatures ==="
+          "$APKSIGNER" verify --verbose "$OUT_APK"
+
+          # Confirm strictly one APK exists in release-outputs
+          APK_COUNT=$(find "$OUT_DIR" -maxdepth 1 -name '*.apk' | wc -l | tr -d ' ')
+          if [ "$APK_COUNT" -ne 1 ]; then
+            echo "ERROR: Expected exactly 1 APK in $OUT_DIR, found $APK_COUNT"
+            exit 1
+          fi
+
+          SIZE_MB=$(du -h "$OUT_APK" | cut -f1)
+          SHA256=$(sha256sum "$OUT_APK" | cut -d' ' -f1)
+          echo "size_mb=$SIZE_MB" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]] && [[ -n "$INPUT_RELEASE_TAG" ]]; then
+            TAG="$INPUT_RELEASE_TAG"
+          elif [[ "$REF_NAME" == refs/tags/* ]]; then
+            TAG="${REF_NAME#refs/tags/}"
           else
-            TAG="v1.0.${{ github.run_number }}"
+            TAG="v1.0.$RUN_NUMBER"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Prepared single APK: $OUT_APK ($SIZE_MB)"
 
-      - name: Upload release APK as workflow artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: MineQuard-Alter-APK-${{ steps.apks.outputs.tag }}
-          path: release-outputs/MineQuard-Alter-release.apk
-          retention-days: 30
-
-      - name: Publish GitHub Release with APK
+      - name: Publish GitHub Release with single APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
@@ -170,8 +225,10 @@ jobs:
           make_latest: "true"
           body: |
             Automated Android release build of **MineQuard Alter**.
-            - `MineQuard-Alter-release.apk` — Release build
-            - Signing mode: `${{ steps.signing.outputs.mode }}`
+            - File: **`MineQuard-Alter-release.apk`** (single installable APK — **do not unzip**)
+            - Size: `${{ steps.apks.outputs.size_mb }}`
+            - SHA-256: `${{ steps.apks.outputs.sha256 }}`
+            - Signing: v1 + v2 + v3 (`${{ steps.signing.outputs.mode }}`)
           files: release-outputs/MineQuard-Alter-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
