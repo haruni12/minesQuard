@@ -7,6 +7,15 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
 
+enum class UserRole(val label: String, val description: String) {
+    WORKER("Mine Worker", "Report underground conditions, hazards, and shift updates"),
+    SUPERVISOR("Supervisor", "Receive, review, and act on underground worker reports");
+
+    companion object {
+        fun from(value: String): UserRole = entries.find { it.name == value } ?: WORKER
+    }
+}
+
 enum class ShiftType(val label: String, val hours: String) {
     MORNING("Morning", "06:00–14:00"),
     AFTERNOON("Afternoon", "14:00–22:00"),
@@ -136,6 +145,11 @@ data class InspectionEntity(
     val humidityPercent: Int = 62,
     val summaryNotes: String = "",
     val photoUri: String? = null,
+    val submittedByRole: String = UserRole.WORKER.name,
+    val reviewedBySupervisor: Boolean = false,
+    val supervisorName: String = "",
+    val supervisorComment: String = "",
+    val reviewedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -201,6 +215,11 @@ data class IncidentEntity(
     val description: String,
     val immediateAction: String = "",
     val photoUri: String? = null,
+    val submittedByRole: String = UserRole.WORKER.name,
+    val reviewedBySupervisor: Boolean = false,
+    val supervisorName: String = "",
+    val supervisorComment: String = "",
+    val reviewedAt: Long? = null,
     val reportedAt: Long = System.currentTimeMillis(),
     val resolvedAt: Long? = null,
     val resolutionNote: String = "",
@@ -214,6 +233,7 @@ data class ShiftLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val authorName: String,
     val role: String,
+    val authorRoleType: String = UserRole.WORKER.name,
     val shift: String = ShiftType.MORNING.name,
     val zoneName: String = "All Zones",
     val message: String,

@@ -69,6 +69,22 @@ class MineQuardRepository(private val database: MineQuardDatabase) {
 
     suspend fun deleteInspection(id: Long) = inspectionDao.deleteInspectionById(id)
 
+    suspend fun markInspectionReviewed(
+        inspection: InspectionEntity,
+        supervisorName: String,
+        comment: String,
+    ) {
+        inspectionDao.updateInspection(
+            inspection.copy(
+                reviewedBySupervisor = true,
+                supervisorName = supervisorName.ifBlank { "Supervisor" },
+                supervisorComment = comment.trim(),
+                reviewedAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
     suspend fun saveIncident(incident: IncidentEntity): Long {
         val now = System.currentTimeMillis()
         val refCode = incident.referenceCode.ifBlank {
@@ -85,6 +101,21 @@ class MineQuardRepository(private val database: MineQuardDatabase) {
             incidentDao.updateIncident(toSave)
             toSave.id
         }
+    }
+
+    suspend fun markIncidentReviewed(
+        incident: IncidentEntity,
+        supervisorName: String,
+        comment: String,
+    ) {
+        incidentDao.updateIncident(
+            incident.copy(
+                reviewedBySupervisor = true,
+                supervisorName = supervisorName.ifBlank { "Supervisor" },
+                supervisorComment = comment.trim(),
+                reviewedAt = System.currentTimeMillis(),
+            ),
+        )
     }
 
     suspend fun updateIncidentStatus(

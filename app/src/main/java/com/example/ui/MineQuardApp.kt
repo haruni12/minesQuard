@@ -9,16 +9,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.ReportProblem
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.ReportProblem
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
@@ -41,9 +44,11 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -59,11 +64,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.IncidentEntity
 import com.example.data.local.InspectionWithItems
+import com.example.data.local.UserRole
 import com.example.data.local.ZoneEntity
+import com.example.data.remote.AccountRegistrationDraft
+import com.example.ui.components.RoleBadge
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EmergencyGuideDialog
 import com.example.ui.screens.HandoverScreen
@@ -72,6 +81,7 @@ import com.example.ui.screens.IncidentFormScreen
 import com.example.ui.screens.IncidentsScreen
 import com.example.ui.screens.InspectionFormScreen
 import com.example.ui.screens.InspectionsScreen
+import com.example.ui.screens.RoleSelectionScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ZonesScreen
 import com.example.ui.theme.MineQuardThemeExtras
@@ -109,6 +119,11 @@ fun MineQuardApp(
     uiState: MineQuardUiState,
     events: SharedFlow<String>,
     viewModel: MineQuardViewModel,
+    userEmail: String? = null,
+    initialDisplayName: String = "",
+    pendingDraft: AccountRegistrationDraft? = null,
+    onClearPendingDraft: () -> Unit = {},
+    onSignOut: () -> Unit = {},
 ) {
     var currentTab by rememberSaveable { mutableStateOf(MainTab.OVERVIEW) }
     var selectedInspectionId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -128,6 +143,141 @@ fun MineQuardApp(
         }
     }
 
+    when (val gate = uiState.accountState) {
+        AccountGateState.Loading -> {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = "Loading your mine site...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        is AccountGateState.Error -> {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = "Account load error",
+                            tint = MineQuardThemeExtras.safety.danger,
+                            modifier = Modifier.size(40.dp),
+                        )
+                        Text(
+                            text = "Could not load your account",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = gate.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { viewModel.retryLoadAccount() },
+                            modifier = Modifier.testTag("retry_account_button"),
+                        ) {
+                            Text("Retry")
+                        }
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier.testTag("error_sign_out_button"),
+                        ) {
+                            Text("Sign Out")
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        AccountGateState.NeedsSetup -> {
+            var draftSubmitted by remember(pendingDraft) { mutableStateOf(false) }
+            LaunchedEffect(pendingDraft) {
+                if (pendingDraft != null && !draftSubmitted) {
+                    draftSubmitted = true
+                    if (pendingDraft.role == UserRole.SUPERVISOR) {
+                        viewModel.createSupervisorAccount(
+                            displayName = pendingDraft.displayName,
+                            mineSiteName = pendingDraft.mineSiteName,
+                            siteCode = pendingDraft.siteCode,
+                            badgeId = pendingDraft.badgeId,
+                            contactEmail = pendingDraft.contactEmail,
+                            phoneNumber = pendingDraft.phoneNumber,
+                            jobTitle = pendingDraft.jobTitle,
+                            emergencyContact = pendingDraft.emergencyContact,
+                            defaultShift = pendingDraft.defaultShift,
+                        )
+                    } else {
+                        viewModel.createWorkerAccount(
+                            displayName = pendingDraft.displayName,
+                            siteCode = pendingDraft.siteCode,
+                            badgeId = pendingDraft.badgeId,
+                            contactEmail = pendingDraft.contactEmail,
+                            phoneNumber = pendingDraft.phoneNumber,
+                            jobTitle = pendingDraft.jobTitle,
+                            emergencyContact = pendingDraft.emergencyContact,
+                            defaultShift = pendingDraft.defaultShift,
+                        )
+                    }
+                }
+            }
+            RoleSelectionScreen(
+                initialName = uiState.settings.inspectorName.ifBlank { initialDisplayName },
+                initialRole = uiState.settings.userRole,
+                userEmail = userEmail,
+                prefill = pendingDraft,
+                isSubmitting = uiState.isSubmittingAccount,
+                errorMessage = uiState.accountError,
+                onCreateSupervisor = { name, site, code, badge, email, phone, title, ice, shift ->
+                    onClearPendingDraft()
+                    viewModel.createSupervisorAccount(name, site, code, badge, email, phone, title, ice, shift)
+                },
+                onCreateWorker = { name, code, badge, email, phone, title, ice, shift ->
+                    onClearPendingDraft()
+                    viewModel.createWorkerAccount(name, code, badge, email, phone, title, ice, shift)
+                },
+                onSignOut = onSignOut,
+            )
+            return
+        }
+
+        is AccountGateState.Ready -> {
+            LaunchedEffect(pendingDraft) {
+                if (pendingDraft != null) onClearPendingDraft()
+            }
+        }
+    }
+
+    val currentRole = uiState.settings.userRole
+    val isCurrentUserSupervisor = currentRole == UserRole.SUPERVISOR
+
     if (showEmergencyGuide) {
         EmergencyGuideDialog(onDismiss = { showEmergencyGuide = false })
     }
@@ -136,9 +286,11 @@ fun MineQuardApp(
         is ActiveOverlay.Settings -> {
             SettingsScreen(
                 uiState = uiState,
+                userEmail = userEmail,
                 onUpdateProfile = viewModel::updateProfile,
                 onUpdateThemeMode = viewModel::updateThemeMode,
                 onUpdateThresholds = viewModel::updateThresholds,
+                onSignOut = onSignOut,
                 onShowMessage = viewModel::emitMessage,
                 onBack = { overlay = ActiveOverlay.None },
             )
@@ -235,12 +387,12 @@ fun MineQuardApp(
                         }
                     },
                     actions = {
-                        IconButton(
-                            onClick = { showEmergencyGuide = true },
-                            modifier = Modifier.testTag("topbar_emergency_guide"),
-                        ) {
-                            Icon(Icons.Filled.Shield, contentDescription = "Emergency Safety Guide")
-                        }
+                        RoleBadge(
+                            role = currentRole.name,
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .testTag("topbar_role_badge"),
+                        )
                         IconButton(
                             onClick = { overlay = ActiveOverlay.Settings },
                             modifier = Modifier.testTag("topbar_settings_button"),
@@ -257,7 +409,7 @@ fun MineQuardApp(
                     ) {
                         MainTab.entries.forEach { tab ->
                             val selected = currentTab == tab
-                            val badgeCount = badgeFor(tab, uiState.summary)
+                            val badgeCount = badgeFor(tab, uiState.summary, currentRole)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { currentTab = tab },
@@ -325,7 +477,7 @@ fun MineQuardApp(
                         Spacer(Modifier.size(8.dp))
                         MainTab.entries.forEach { tab ->
                             val selected = currentTab == tab
-                            val badgeCount = badgeFor(tab, uiState.summary)
+                            val badgeCount = badgeFor(tab, uiState.summary, currentRole)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { currentTab = tab },
@@ -381,10 +533,12 @@ fun MineQuardApp(
                         MainTab.INSPECTIONS -> InspectionsScreen(
                             inspections = uiState.inspections,
                             settings = uiState.settings,
+                            isCurrentUserSupervisor = isCurrentUserSupervisor,
                             selectedId = selectedInspectionId,
                             onSelect = { selectedInspectionId = it },
                             onCreateNew = { overlay = ActiveOverlay.InspectionForm() },
                             onEdit = { overlay = ActiveOverlay.InspectionForm(existing = it) },
+                            onReviewInspection = viewModel::markInspectionReviewed,
                             onDelete = { viewModel.deleteInspection(it) },
                             onEscalateFailedItem = { zoneId, zoneName, title, detail ->
                                 overlay = ActiveOverlay.IncidentForm(
@@ -401,11 +555,13 @@ fun MineQuardApp(
                         MainTab.INCIDENTS -> IncidentsScreen(
                             incidents = uiState.incidents,
                             settings = uiState.settings,
+                            isCurrentUserSupervisor = isCurrentUserSupervisor,
                             selectedId = selectedIncidentId,
                             onSelect = { selectedIncidentId = it },
                             onCreateNew = { overlay = ActiveOverlay.IncidentForm() },
                             onEdit = { overlay = ActiveOverlay.IncidentForm(existing = it) },
                             onStatusChange = viewModel::updateIncidentStatus,
+                            onReviewIncident = viewModel::markIncidentReviewed,
                             onDelete = { viewModel.deleteIncident(it) },
                         )
 
@@ -464,8 +620,9 @@ fun MineQuardApp(
     }
 }
 
-private fun badgeFor(tab: MainTab, summary: DashboardSummary): Int = when (tab) {
-    MainTab.INCIDENTS -> summary.openIncidentsCount
+private fun badgeFor(tab: MainTab, summary: DashboardSummary, role: UserRole): Int = when (tab) {
+    MainTab.INSPECTIONS -> if (role == UserRole.SUPERVISOR) summary.unreviewedInspectionsCount else 0
+    MainTab.INCIDENTS -> if (role == UserRole.SUPERVISOR) summary.unreviewedIncidentsCount else summary.openIncidentsCount
     MainTab.HANDOVER -> summary.unacknowledgedLogsCount
     else -> 0
 }

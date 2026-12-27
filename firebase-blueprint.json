@@ -1,0 +1,173 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account profile with immutable role and linked mine site code.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the account owner." },
+        "displayName": { "type": "string", "description": "Display name shown on reports and reviews." },
+        "role": { "type": "string", "enum": ["WORKER", "SUPERVISOR"], "description": "Account role chosen during registration." },
+        "siteCode": { "type": "string", "description": "Mine site code linking workers to their supervisor." },
+        "supervisorUid": { "type": "string", "description": "UID of the supervisor overseeing this site." },
+        "mineSiteName": { "type": "string", "description": "Human-readable name of the mine site." },
+        "badgeId": { "type": "string", "description": "Optional employee badge or registration ID." },
+        "contactEmail": { "type": "string", "description": "Contact email address stored for crew communication (not used for password login)." },
+        "phoneNumber": { "type": "string", "description": "Worker or supervisor phone number." },
+        "jobTitle": { "type": "string", "description": "Crew position or job title." },
+        "emergencyContact": { "type": "string", "description": "Emergency contact name and phone number." },
+        "defaultShift": { "type": "string", "enum": ["MORNING", "AFTERNOON", "NIGHT"], "description": "Default work shift." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when account was created (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when account was last updated (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "displayName", "role", "siteCode", "supervisorUid", "mineSiteName", "badgeId", "defaultShift", "createdAt", "updatedAt"]
+    },
+    "MineSite": {
+      "title": "MineSite",
+      "description": "Non-PII site directory entry created by a Supervisor so workers can join via site code.",
+      "type": "object",
+      "properties": {
+        "siteCode": { "type": "string", "description": "Unique uppercase site join code." },
+        "mineSiteName": { "type": "string", "description": "Display name of the mine site." },
+        "supervisorUid": { "type": "string", "description": "UID of the supervisor who owns this site." },
+        "supervisorName": { "type": "string", "description": "Display name of the supervisor." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["siteCode", "mineSiteName", "supervisorUid", "supervisorName", "createdAt", "updatedAt"]
+    },
+    "MineZone": {
+      "title": "MineZone",
+      "description": "Underground mine zone reported to the site supervisor.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "description": "UID of creator." },
+        "supervisorUid": { "type": "string", "description": "UID of the site supervisor." },
+        "siteCode": { "type": "string", "description": "Mine site code." },
+        "code": { "type": "string", "description": "Short zone code." },
+        "name": { "type": "string", "description": "Zone name." },
+        "sector": { "type": "string", "description": "Mine sector." },
+        "depthMeters": { "type": "integer", "description": "Depth in meters." },
+        "activeCrewCount": { "type": "integer", "description": "Number of workers underground in this zone." },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"], "description": "Zone risk rating." },
+        "lastInspectedAt": { "type": "string", "format": "date-time", "description": "Optional timestamp of last inspection." },
+        "notes": { "type": "string", "description": "Optional zone safety notes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["authorUid", "supervisorUid", "siteCode", "code", "name", "sector", "depthMeters", "activeCrewCount", "riskLevel", "notes", "createdAt", "updatedAt"]
+    },
+    "SafetyInspection": {
+      "title": "SafetyInspection",
+      "description": "Underground gas reading and safety checklist inspection reported from Worker to Supervisor.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "description": "UID of submitting user." },
+        "supervisorUid": { "type": "string", "description": "UID of receiving supervisor." },
+        "siteCode": { "type": "string", "description": "Mine site code." },
+        "referenceCode": { "type": "string", "description": "Human-readable reference code." },
+        "zoneDocId": { "type": "string", "description": "Optional Firestore document ID of the zone." },
+        "zoneName": { "type": "string", "description": "Zone display name." },
+        "inspectorName": { "type": "string", "description": "Name of person performing inspection." },
+        "shift": { "type": "string", "enum": ["MORNING", "AFTERNOON", "NIGHT"], "description": "Shift identifier." },
+        "overallStatus": { "type": "string", "enum": ["PASS", "CAUTION", "FAIL"], "description": "Computed inspection status." },
+        "airQualityStatus": { "type": "string", "enum": ["SAFE", "CAUTION", "DANGER"], "description": "Computed air quality status." },
+        "oxygenPercent": { "type": "number", "description": "Oxygen reading percentage." },
+        "methanePpm": { "type": "integer", "description": "Methane reading ppm." },
+        "coPpm": { "type": "integer", "description": "Carbon monoxide reading ppm." },
+        "temperatureC": { "type": "number", "description": "Temperature in Celsius." },
+        "humidityPercent": { "type": "integer", "description": "Relative humidity percent." },
+        "summaryNotes": { "type": "string", "description": "Summary notes." },
+        "photoUri": { "type": "string", "description": "Optional local photo reference path on capturing device." },
+        "items": { "type": "array", "description": "Bounded list of up to 20 checklist items." },
+        "submittedByRole": { "type": "string", "enum": ["WORKER", "SUPERVISOR"], "description": "Role of submitter." },
+        "reviewedBySupervisor": { "type": "boolean", "description": "Whether supervisor reviewed this report." },
+        "supervisorName": { "type": "string", "description": "Name of reviewing supervisor." },
+        "supervisorComment": { "type": "string", "description": "Supervisor feedback/instruction." },
+        "reviewedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp when reviewed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["authorUid", "supervisorUid", "siteCode", "referenceCode", "zoneName", "inspectorName", "shift", "overallStatus", "airQualityStatus", "oxygenPercent", "methanePpm", "coPpm", "temperatureC", "humidityPercent", "summaryNotes", "items", "submittedByRole", "reviewedBySupervisor", "supervisorName", "supervisorComment", "createdAt", "updatedAt"]
+    },
+    "SafetyIncident": {
+      "title": "SafetyIncident",
+      "description": "Underground hazard or incident reported from Worker to Supervisor.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "description": "UID of reporting user." },
+        "supervisorUid": { "type": "string", "description": "UID of receiving supervisor." },
+        "siteCode": { "type": "string", "description": "Mine site code." },
+        "referenceCode": { "type": "string", "description": "Reference code." },
+        "title": { "type": "string", "description": "Incident headline." },
+        "category": { "type": "string", "enum": ["ROCKFALL", "GAS_LEAK", "VENTILATION", "EQUIPMENT", "ELECTRICAL", "WATER_INGRESS", "INJURY", "OTHER"], "description": "Hazard category." },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"], "description": "Severity level." },
+        "status": { "type": "string", "enum": ["OPEN", "INVESTIGATING", "RESOLVED"], "description": "Investigation status." },
+        "zoneDocId": { "type": "string", "description": "Optional Firestore zone document ID." },
+        "zoneName": { "type": "string", "description": "Zone name." },
+        "depthMeters": { "type": "integer", "description": "Depth in meters." },
+        "reportedBy": { "type": "string", "description": "Reporter name." },
+        "description": { "type": "string", "description": "Hazard description." },
+        "immediateAction": { "type": "string", "description": "Immediate corrective action taken." },
+        "photoUri": { "type": "string", "description": "Optional local photo reference path on capturing device." },
+        "submittedByRole": { "type": "string", "enum": ["WORKER", "SUPERVISOR"], "description": "Role of submitter." },
+        "reviewedBySupervisor": { "type": "boolean", "description": "Whether supervisor reviewed this incident." },
+        "supervisorName": { "type": "string", "description": "Reviewing supervisor name." },
+        "supervisorComment": { "type": "string", "description": "Supervisor instructions." },
+        "reviewedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp when reviewed." },
+        "resolvedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp when resolved." },
+        "resolutionNote": { "type": "string", "description": "Corrective resolution note." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["authorUid", "supervisorUid", "siteCode", "referenceCode", "title", "category", "severity", "status", "zoneName", "depthMeters", "reportedBy", "description", "immediateAction", "submittedByRole", "reviewedBySupervisor", "supervisorName", "supervisorComment", "resolutionNote", "createdAt", "updatedAt"]
+    },
+    "ShiftLog": {
+      "title": "ShiftLog",
+      "description": "Shift handover briefing note sent between underground workers and supervisor.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "description": "UID of author." },
+        "supervisorUid": { "type": "string", "description": "UID of receiving supervisor." },
+        "siteCode": { "type": "string", "description": "Mine site code." },
+        "authorName": { "type": "string", "description": "Author display name." },
+        "role": { "type": "string", "description": "Author role label." },
+        "authorRoleType": { "type": "string", "enum": ["WORKER", "SUPERVISOR"], "description": "Author account role type." },
+        "shift": { "type": "string", "enum": ["MORNING", "AFTERNOON", "NIGHT"], "description": "Shift identifier." },
+        "zoneName": { "type": "string", "description": "Zone label or All Zones." },
+        "message": { "type": "string", "description": "Briefing or warning message." },
+        "priority": { "type": "string", "enum": ["INFO", "WARNING", "URGENT"], "description": "Priority level." },
+        "acknowledged": { "type": "boolean", "description": "Whether seen/acknowledged." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["authorUid", "supervisorUid", "siteCode", "authorName", "role", "authorRoleType", "shift", "zoneName", "message", "priority", "acknowledged", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Per-user account profile storing role, display name, and linked mine site."
+    },
+    "/sites/{siteCode}": {
+      "schema": { "$ref": "#/entities/MineSite" },
+      "description": "Mine site join directory linking Mine Workers to their Supervisor."
+    },
+    "/zones/{zoneId}": {
+      "schema": { "$ref": "#/entities/MineZone" },
+      "description": "Underground zones visible to their creator and site supervisor."
+    },
+    "/inspections/{inspectionId}": {
+      "schema": { "$ref": "#/entities/SafetyInspection" },
+      "description": "Safety inspections visible to their author and site supervisor."
+    },
+    "/incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/SafetyIncident" },
+      "description": "Safety incidents visible to their author and site supervisor."
+    },
+    "/shift_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ShiftLog" },
+      "description": "Shift handover notes visible to their author and site supervisor."
+    }
+  }
+}

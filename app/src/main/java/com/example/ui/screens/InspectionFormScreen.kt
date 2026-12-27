@@ -373,7 +373,9 @@ fun InspectionFormScreen(
                                 referenceCode = existing?.inspection?.referenceCode ?: "",
                                 zoneId = selectedZoneId,
                                 zoneName = selectedZoneName,
-                                inspectorName = inspectorName.trim().ifEmpty { settings.inspectorName.ifBlank { "Inspector" } },
+                                inspectorName = inspectorName.trim().ifEmpty {
+                                    settings.inspectorName.ifBlank { settings.userRole.label }
+                                },
                                 shift = shift.name,
                                 oxygenPercent = parsedO2,
                                 methanePpm = parsedCh4,
@@ -383,6 +385,11 @@ fun InspectionFormScreen(
                                 summaryNotes = summaryNotes.trim(),
                                 photoUri = photoUri,
                                 createdAt = existing?.inspection?.createdAt ?: System.currentTimeMillis(),
+                                submittedByRole = existing?.inspection?.submittedByRole ?: settings.userRole.name,
+                                reviewedBySupervisor = existing?.inspection?.reviewedBySupervisor ?: false,
+                                supervisorName = existing?.inspection?.supervisorName ?: "",
+                                supervisorComment = existing?.inspection?.supervisorComment ?: "",
+                                reviewedAt = existing?.inspection?.reviewedAt,
                             )
                             onSave(entity, checkItems.toList())
                         },

@@ -34,16 +34,22 @@ import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -68,6 +74,8 @@ import com.example.data.local.IncidentStatus
 import com.example.data.local.InspectionStatus
 import com.example.data.local.LogPriority
 import com.example.data.local.RiskLevel
+import com.example.data.local.UserRole
+import com.example.data.util.ReportFormatter
 import com.example.ui.theme.MineQuardThemeExtras
 
 @Composable
@@ -634,4 +642,148 @@ fun PhotoEvidenceDisplayCard(
         }
     }
 }
+
+@Composable
+fun RoleBadge(
+    role: String,
+    modifier: Modifier = Modifier,
+) {
+    val safety = MineQuardThemeExtras.safety
+    val isSupervisor = role == UserRole.SUPERVISOR.name
+    StatusBadge(
+        text = if (isSupervisor) "Supervisor" else "Worker",
+        contentColor = if (isSupervisor) MaterialTheme.colorScheme.primary else safety.info,
+        containerColor = if (isSupervisor) MaterialTheme.colorScheme.primaryContainer else safety.infoContainer,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun ReviewStatusPill(
+    reviewed: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val safety = MineQuardThemeExtras.safety
+    StatusBadge(
+        text = if (reviewed) "Reviewed" else "Pending Review",
+        contentColor = if (reviewed) safety.safe else safety.caution,
+        containerColor = if (reviewed) safety.safeContainer else safety.cautionContainer,
+        icon = if (reviewed) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun SupervisorReviewCard(
+    submittedByRole: String,
+    reviewed: Boolean,
+    supervisorName: String,
+    supervisorComment: String,
+    reviewedAt: Long?,
+    isCurrentUserSupervisor: Boolean,
+    onSubmitReview: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val safety = MineQuardThemeExtras.safety
+    var showReviewDialog by remember { mutableStateOf(false) }
+    var commentDraft by remember(supervisorComment) { mutableStateOf(supervisorComment) }
+
+    if (showReviewDialog) {
+        AlertDialog(
+            onDismissRequest = { showReviewDialog = false },
+            title = { Text(if (reviewed) "Update Supervisor Note" else "Review Worker Report") },
+            text = {
+                OutlinedTextField(
+                    value = commentDraft,
+                    onValueChange = { commentDraft = it },
+                    label = { Text("Instruction / Feedback to Workers (Optional)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showReviewDialog = false
+                        onSubmitReview(commentDraft)
+                    },
+                ) { Text("Mark Reviewed") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReviewDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    SafetyCard(
+        modifier = modifier.fillMaxWidth(),
+        borderColor = if (reviewed) safety.safe.copy(alpha = 0.4f) else safety.caution.copy(alpha = 0.45f),
+        containerColor = if (reviewed) safety.safeContainer.copy(alpha = 0.35f) else safety.cautionContainer.copy(alpha = 0.35f),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Supervisor Review",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                RoleBadge(submittedByRole)
+            }
+            if (reviewed) {
+                val timeLabel = reviewedAt?.let { ReportFormatter.formatShortDate(it) } ?: ""
+                Text(
+                    text = "Reviewed by ${supervisorName.ifBlank { "Supervisor" }}${if (timeLabel.isNotBlank()) " • $timeLabel" else ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = safety.safe,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (supervisorComment.isNotBlank()) {
+                    Text(
+                        text = supervisorComment,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (isCurrentUserSupervisor) {
+                    TextButton(
+                        onClick = { showReviewDialog = true },
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text("Edit Feedback")
+                    }
+                }
+            } else {
+                Text(
+                    text = if (isCurrentUserSupervisor) {
+                        "Submitted from underground. Review and add instructions for the crew."
+                    } else {
+                        "Waiting for Supervisor to review and confirm this report."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (isCurrentUserSupervisor) {
+                    Button(
+                        onClick = { showReviewDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mark_reviewed_button"),
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mark Reviewed & Send Feedback")
+                    }
+                }
+            }
+        }
+    }
+}
+
 

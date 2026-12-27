@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,8 +68,10 @@ import com.example.ui.components.IncidentStatusBadge
 import com.example.ui.components.OfflineEmptyState
 import com.example.ui.components.PhotoEvidenceDisplayCard
 import com.example.ui.components.RefCodePill
+import com.example.ui.components.ReviewStatusPill
 import com.example.ui.components.SafetyCard
 import com.example.ui.components.SeverityBadge
+import com.example.ui.components.SupervisorReviewCard
 import com.example.ui.components.incidentCategoryIcon
 import com.example.ui.theme.MineQuardThemeExtras
 
@@ -75,29 +79,33 @@ import com.example.ui.theme.MineQuardThemeExtras
 fun IncidentsScreen(
     incidents: List<IncidentEntity>,
     settings: UserSettings,
+    isCurrentUserSupervisor: Boolean,
     selectedId: Long?,
     onSelect: (Long?) -> Unit,
     onCreateNew: () -> Unit,
     onEdit: (IncidentEntity) -> Unit,
     onStatusChange: (IncidentEntity, IncidentStatus, String) -> Unit,
+    onReviewIncident: (IncidentEntity, String) -> Unit,
     onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<IncidentStatus?>(null) }
     var severityFilter by remember { mutableStateOf<IncidentSeverity?>(null) }
+    var onlyPendingReview by remember { mutableStateOf(false) }
 
-    val filtered = remember(incidents, query, statusFilter, severityFilter) {
+    val filtered = remember(incidents, query, statusFilter, severityFilter, onlyPendingReview) {
         incidents.filter { inc ->
             val matchesStatus = statusFilter == null || inc.status == statusFilter?.name
             val matchesSeverity = severityFilter == null || inc.severity == severityFilter?.name
+            val matchesReview = !onlyPendingReview || !inc.reviewedBySupervisor
             val q = query.trim().lowercase()
             val matchesQuery = q.isEmpty() ||
                 inc.title.lowercase().contains(q) ||
                 inc.referenceCode.lowercase().contains(q) ||
                 inc.zoneName.lowercase().contains(q) ||
                 inc.description.lowercase().contains(q)
-            matchesStatus && matchesSeverity && matchesQuery
+            matchesStatus && matchesSeverity && matchesReview && matchesQuery
         }
     }
 
@@ -113,10 +121,12 @@ fun IncidentsScreen(
             IncidentDetailPane(
                 incident = selected,
                 settings = settings,
+                isCurrentUserSupervisor = isCurrentUserSupervisor,
                 showBackButton = true,
                 onBack = { onSelect(null) },
                 onEdit = { onEdit(selected) },
                 onStatusChange = { status, note -> onStatusChange(selected, status, note) },
+                onReview = { comment -> onReviewIncident(selected, comment) },
                 onDelete = {
                     onDelete(selected.id)
                     onSelect(null)
@@ -153,10 +163,22 @@ fun IncidentsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             FilterChip(
-                                selected = statusFilter == null,
-                                onClick = { statusFilter = null },
+                                selected = statusFilter == null && severityFilter == null && !onlyPendingReview,
+                                onClick = {
+                                    statusFilter = null
+                                    severityFilter = null
+                                    onlyPendingReview = false
+                                },
                                 label = { Text("All (${incidents.size})") },
                             )
+                            val unreviewedCount = incidents.count { !it.reviewedBySupervisor }
+                            if (isCurrentUserSupervisor || unreviewedCount > 0) {
+                                FilterChip(
+                                    selected = onlyPendingReview,
+                                    onClick = { onlyPendingReview = !onlyPendingReview },
+                                    label = { Text("Pending Review ($unreviewedCount)") },
+                                )
+                            }
                             IncidentStatus.entries.forEach { st ->
                                 val c = incidents.count { it.status == st.name }
                                 FilterChip(
@@ -220,10 +242,12 @@ fun IncidentsScreen(
                             IncidentDetailPane(
                                 incident = toShow,
                                 settings = settings,
+                                isCurrentUserSupervisor = isCurrentUserSupervisor,
                                 showBackButton = false,
                                 onBack = {},
                                 onEdit = { onEdit(toShow) },
                                 onStatusChange = { status, note -> onStatusChange(toShow, status, note) },
+                                onReview = { comment -> onReviewIncident(toShow, comment) },
                                 onDelete = {
                                     onDelete(toShow.id)
                                     onSelect(null)
@@ -244,6 +268,7 @@ fun IncidentsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IncidentListCard(
     incident: IncidentEntity,
@@ -315,9 +340,13 @@ private fun IncidentListCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     SeverityBadge(incident.severity)
                     IncidentStatusBadge(incident.status)
+                    ReviewStatusPill(incident.reviewedBySupervisor)
                 }
             }
         }
@@ -328,10 +357,12 @@ private fun IncidentListCard(
 private fun IncidentDetailPane(
     incident: IncidentEntity,
     settings: UserSettings,
+    isCurrentUserSupervisor: Boolean,
     showBackButton: Boolean,
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onStatusChange: (IncidentStatus, String) -> Unit,
+    onReview: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -426,6 +457,16 @@ private fun IncidentDetailPane(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
+        SupervisorReviewCard(
+            submittedByRole = incident.submittedByRole,
+            reviewed = incident.reviewedBySupervisor,
+            supervisorName = incident.supervisorName,
+            supervisorComment = incident.supervisorComment,
+            reviewedAt = incident.reviewedAt,
+            isCurrentUserSupervisor = isCurrentUserSupervisor,
+            onSubmitReview = onReview,
+        )
 
         // Workflow status stepper
         SafetyCard(modifier = Modifier.fillMaxWidth()) {

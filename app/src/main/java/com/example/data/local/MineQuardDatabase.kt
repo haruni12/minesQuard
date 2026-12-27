@@ -13,7 +13,7 @@ import androidx.room.RoomDatabase
         IncidentEntity::class,
         ShiftLogEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class MineQuardDatabase : RoomDatabase() {

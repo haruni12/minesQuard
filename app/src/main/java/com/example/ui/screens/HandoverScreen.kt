@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.LogPriority
 import com.example.data.local.ShiftLogEntity
@@ -59,6 +60,7 @@ import com.example.data.repository.EmergencyGuideData
 import com.example.data.util.ReportFormatter
 import com.example.ui.components.OfflineEmptyState
 import com.example.ui.components.PriorityBadge
+import com.example.ui.components.RoleBadge
 import com.example.ui.components.SafetyCard
 import com.example.ui.theme.MineQuardThemeExtras
 
@@ -207,12 +209,17 @@ fun HandoverScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f),
                                 ) {
                                     PriorityBadge(log.priority)
+                                    RoleBadge(log.authorRoleType)
                                     Text(
                                         text = log.zoneName,
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                 }
                                 Row {
@@ -297,7 +304,7 @@ private fun ShiftLogEditorDialog(
     onDismiss: () -> Unit,
 ) {
     var author by remember(existing) { mutableStateOf(existing?.authorName ?: settings.inspectorName) }
-    var role by remember(existing) { mutableStateOf(existing?.role ?: "Safety Officer") }
+    var role by remember(existing) { mutableStateOf(existing?.role ?: settings.userRole.label) }
     var shift by remember(existing) { mutableStateOf(ShiftType.from(existing?.shift ?: settings.defaultShift.name)) }
     var zoneName by remember(existing) { mutableStateOf(existing?.zoneName ?: "All Zones") }
     var priority by remember(existing) { mutableStateOf(LogPriority.from(existing?.priority ?: LogPriority.WARNING.name)) }
@@ -394,8 +401,9 @@ private fun ShiftLogEditorDialog(
                     onSave(
                         ShiftLogEntity(
                             id = existing?.id ?: 0L,
-                            authorName = author.trim().ifEmpty { settings.inspectorName.ifBlank { "Crew" } },
-                            role = role.trim().ifEmpty { "Crew" },
+                            authorName = author.trim().ifEmpty { settings.inspectorName.ifBlank { settings.userRole.label } },
+                            role = role.trim().ifEmpty { settings.userRole.label },
+                            authorRoleType = existing?.authorRoleType ?: settings.userRole.name,
                             shift = shift.name,
                             zoneName = zoneName,
                             message = message.trim(),

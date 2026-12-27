@@ -18,12 +18,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Emergency
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +40,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -48,9 +56,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ShiftType
+import com.example.data.local.UserRole
 import com.example.data.util.PdfReportGenerator
 import com.example.data.util.ReportFormatter
 import com.example.ui.MineQuardUiState
+import com.example.ui.components.RefCodePill
+import com.example.ui.components.RoleBadge
 import com.example.ui.components.SafetyCard
 import com.example.ui.theme.MineQuardThemeExtras
 import com.example.ui.theme.ThemeMode
@@ -59,9 +70,20 @@ import com.example.ui.theme.ThemeMode
 @Composable
 fun SettingsScreen(
     uiState: MineQuardUiState,
-    onUpdateProfile: (String, String, String, ShiftType) -> Unit,
+    userEmail: String? = null,
+    onUpdateProfile: (
+        inspectorName: String,
+        badgeId: String,
+        mineSiteName: String,
+        contactEmail: String,
+        phoneNumber: String,
+        jobTitle: String,
+        emergencyContact: String,
+        defaultShift: ShiftType,
+    ) -> Unit,
     onUpdateThemeMode: (ThemeMode) -> Unit,
     onUpdateThresholds: (Float, Int, Int) -> Unit,
+    onSignOut: () -> Unit = {},
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -70,10 +92,18 @@ fun SettingsScreen(
     val context = LocalContext.current
     val safety = MineQuardThemeExtras.safety
     val settings = uiState.settings
+    val profile = uiState.accountProfile
+    val isSupervisor = settings.userRole == UserRole.SUPERVISOR
 
     var inspectorName by remember(settings.inspectorName) { mutableStateOf(settings.inspectorName) }
     var badgeId by remember(settings.badgeId) { mutableStateOf(settings.badgeId) }
     var mineSiteName by remember(settings.mineSiteName) { mutableStateOf(settings.mineSiteName) }
+    var contactEmail by remember(profile?.contactEmail, userEmail) {
+        mutableStateOf(profile?.contactEmail?.ifBlank { userEmail ?: "" } ?: (userEmail ?: ""))
+    }
+    var phoneNumber by remember(profile?.phoneNumber) { mutableStateOf(profile?.phoneNumber ?: "") }
+    var jobTitle by remember(profile?.jobTitle) { mutableStateOf(profile?.jobTitle ?: "") }
+    var emergencyContact by remember(profile?.emergencyContact) { mutableStateOf(profile?.emergencyContact ?: "") }
     var defaultShift by remember(settings.defaultShift) { mutableStateOf(settings.defaultShift) }
 
     var minO2Text by remember(settings.minOxygenPercent) { mutableStateOf(settings.minOxygenPercent.toString()) }
@@ -106,6 +136,204 @@ fun SettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                // Account & Mine Site Code
+                SafetyCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Account & Mine Site", style = MaterialTheme.typography.titleMedium)
+                            RoleBadge(settings.userRole.name)
+                        }
+                        if (!userEmail.isNullOrBlank()) {
+                            Text(
+                                text = "Verified account: $userEmail",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = if (isSupervisor) "Site Code (share with workers)" else "Connected Site Code",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    RefCodePill(settings.siteCode.ifBlank { "—" })
+                                }
+                                if (settings.siteCode.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            val siteLabel = settings.mineSiteName.ifBlank { "MineQuard Alter Site" }
+                                            ReportFormatter.shareText(
+                                                context = context,
+                                                subject = "MineQuard Alter Site Code",
+                                                body = "Join $siteLabel on MineQuard Alter using Site Code: ${settings.siteCode}",
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("share_site_code_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Share,
+                                            contentDescription = "Share site code",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (isSupervisor) {
+                                "Workers who join with this code report all inspections, gas readings, incidents, and shift notes directly to you."
+                            } else {
+                                "All reports and your contact details are securely shared with your linked Supervisor. Role cannot be changed after registration."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sign_out_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sign Out")
+                        }
+                    }
+                }
+
+                // Supervisor-only Mine Crew Directory
+                if (isSupervisor) {
+                    SafetyCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Group,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = "Registered Crew Directory (${uiState.siteTeam.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
+                            if (uiState.siteTeam.isEmpty()) {
+                                Text(
+                                    text = "Share your site code so workers can register and appear here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                uiState.siteTeam.forEachIndexed { idx, member ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = safety.borderSubtle)
+                                    }
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = member.displayName.ifBlank { "Unnamed Member" },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            RoleBadge(member.role)
+                                        }
+                                        val meta = listOfNotNull(
+                                            member.jobTitle.takeIf { it.isNotBlank() },
+                                            member.badgeId.takeIf { it.isNotBlank() }?.let { "ID: $it" },
+                                            "${ShiftType.from(member.defaultShift).label} Shift",
+                                        ).joinToString(" • ")
+                                        if (meta.isNotBlank()) {
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (member.phoneNumber.isNotBlank()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Call,
+                                                    contentDescription = "Phone",
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Text(member.phoneNumber, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                        if (member.contactEmail.isNotBlank()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Email,
+                                                    contentDescription = "Email",
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Text(member.contactEmail, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                        if (member.emergencyContact.isNotBlank()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Emergency,
+                                                    contentDescription = "Emergency contact",
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = safety.danger,
+                                                )
+                                                Text(
+                                                    text = "ICE: ${member.emergencyContact}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Appearance
                 SafetyCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -133,18 +361,24 @@ fun SettingsScreen(
                     }
                 }
 
-                // Profile
+                // Profile & Contact Details
                 SafetyCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Inspector & Mine Site", style = MaterialTheme.typography.titleMedium)
+                        Text("Profile & Contact Info", style = MaterialTheme.typography.titleMedium)
                         OutlinedTextField(
                             value = mineSiteName,
-                            onValueChange = { mineSiteName = it },
+                            onValueChange = { if (isSupervisor) mineSiteName = it },
+                            readOnly = !isSupervisor,
                             label = { Text("Mine Site Name") },
                             placeholder = { Text("Enter your mine site name") },
+                            supportingText = if (!isSupervisor) {
+                                { Text("Managed by your Supervisor.") }
+                            } else {
+                                null
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -152,7 +386,7 @@ fun SettingsScreen(
                             OutlinedTextField(
                                 value = inspectorName,
                                 onValueChange = { inspectorName = it },
-                                label = { Text("Inspector Name") },
+                                label = { Text("Full Name") },
                                 placeholder = { Text("Full name") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
@@ -160,12 +394,48 @@ fun SettingsScreen(
                             OutlinedTextField(
                                 value = badgeId,
                                 onValueChange = { badgeId = it },
-                                label = { Text("Site / Reg. ID") },
+                                label = { Text("Badge / ID") },
                                 placeholder = { Text("Optional ID") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                        OutlinedTextField(
+                            value = contactEmail,
+                            onValueChange = { contactEmail = it },
+                            label = { Text("Contact Email") },
+                            placeholder = { Text("name@example.com") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = phoneNumber,
+                                onValueChange = { phoneNumber = it },
+                                label = { Text("Phone Number") },
+                                placeholder = { Text("+255 7XX...") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = jobTitle,
+                                onValueChange = { jobTitle = it },
+                                label = { Text("Job Title") },
+                                placeholder = { Text("e.g., Operator") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = emergencyContact,
+                            onValueChange = { emergencyContact = it },
+                            label = { Text("Emergency Contact (Name & Phone)") },
+                            placeholder = { Text("Optional ICE contact") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Text("Default Shift", style = MaterialTheme.typography.labelLarge)
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             ShiftType.entries.forEachIndexed { idx, s ->
@@ -180,7 +450,16 @@ fun SettingsScreen(
                         }
                         Button(
                             onClick = {
-                                onUpdateProfile(inspectorName, badgeId, mineSiteName, defaultShift)
+                                onUpdateProfile(
+                                    inspectorName,
+                                    badgeId,
+                                    mineSiteName,
+                                    contactEmail,
+                                    phoneNumber,
+                                    jobTitle,
+                                    emergencyContact,
+                                    defaultShift,
+                                )
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -245,7 +524,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Local DB & Exports (PDF + CSV, no "(Room)", no Sample Data / Clear All)
+                // Exports (PDF + CSV, no "(Room)", no Sample Data / Clear All)
                 SafetyCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(14.dp),

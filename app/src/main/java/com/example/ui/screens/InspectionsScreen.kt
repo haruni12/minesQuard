@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CheckResult
+import com.example.data.local.InspectionEntity
 import com.example.data.local.InspectionStatus
 import com.example.data.local.InspectionWithItems
 import com.example.data.local.ShiftType
@@ -65,7 +66,9 @@ import com.example.ui.components.InspectionStatusBadge
 import com.example.ui.components.OfflineEmptyState
 import com.example.ui.components.PhotoEvidenceDisplayCard
 import com.example.ui.components.RefCodePill
+import com.example.ui.components.ReviewStatusPill
 import com.example.ui.components.SafetyCard
+import com.example.ui.components.SupervisorReviewCard
 import com.example.ui.theme.MineQuardThemeExtras
 import java.util.Locale
 
@@ -73,28 +76,32 @@ import java.util.Locale
 fun InspectionsScreen(
     inspections: List<InspectionWithItems>,
     settings: UserSettings,
+    isCurrentUserSupervisor: Boolean,
     selectedId: Long?,
     onSelect: (Long?) -> Unit,
     onCreateNew: () -> Unit,
     onEdit: (InspectionWithItems) -> Unit,
+    onReviewInspection: (InspectionEntity, String) -> Unit,
     onDelete: (Long) -> Unit,
     onEscalateFailedItem: (zoneId: Long, zoneName: String, title: String, detail: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<InspectionStatus?>(null) }
+    var onlyPendingReview by remember { mutableStateOf(false) }
 
-    val filtered = remember(inspections, query, statusFilter) {
+    val filtered = remember(inspections, query, statusFilter, onlyPendingReview) {
         inspections.filter { data ->
             val i = data.inspection
             val matchesFilter = statusFilter == null || i.overallStatus == statusFilter?.name
+            val matchesReview = !onlyPendingReview || !i.reviewedBySupervisor
             val q = query.trim().lowercase()
             val matchesQuery = q.isEmpty() ||
                 i.zoneName.lowercase().contains(q) ||
                 i.referenceCode.lowercase().contains(q) ||
                 i.inspectorName.lowercase().contains(q) ||
                 i.summaryNotes.lowercase().contains(q)
-            matchesFilter && matchesQuery
+            matchesFilter && matchesReview && matchesQuery
         }
     }
 
@@ -110,9 +117,11 @@ fun InspectionsScreen(
             InspectionDetailPane(
                 data = selected,
                 settings = settings,
+                isCurrentUserSupervisor = isCurrentUserSupervisor,
                 showBackButton = true,
                 onBack = { onSelect(null) },
                 onEdit = { onEdit(selected) },
+                onReview = { comment -> onReviewInspection(selected.inspection, comment) },
                 onDelete = {
                     onDelete(selected.inspection.id)
                     onSelect(null)
@@ -150,10 +159,21 @@ fun InspectionsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             FilterChip(
-                                selected = statusFilter == null,
-                                onClick = { statusFilter = null },
+                                selected = statusFilter == null && !onlyPendingReview,
+                                onClick = {
+                                    statusFilter = null
+                                    onlyPendingReview = false
+                                },
                                 label = { Text("All (${inspections.size})") },
                             )
+                            val unreviewedCount = inspections.count { !it.inspection.reviewedBySupervisor }
+                            if (isCurrentUserSupervisor || unreviewedCount > 0) {
+                                FilterChip(
+                                    selected = onlyPendingReview,
+                                    onClick = { onlyPendingReview = !onlyPendingReview },
+                                    label = { Text("Pending Review ($unreviewedCount)") },
+                                )
+                            }
                             InspectionStatus.entries.forEach { st ->
                                 val count = inspections.count { it.inspection.overallStatus == st.name }
                                 FilterChip(
@@ -211,9 +231,11 @@ fun InspectionsScreen(
                             InspectionDetailPane(
                                 data = toShow,
                                 settings = settings,
+                                isCurrentUserSupervisor = isCurrentUserSupervisor,
                                 showBackButton = false,
                                 onBack = {},
                                 onEdit = { onEdit(toShow) },
+                                onReview = { comment -> onReviewInspection(toShow.inspection, comment) },
                                 onDelete = {
                                     onDelete(toShow.inspection.id)
                                     onSelect(null)
@@ -294,7 +316,9 @@ private fun InspectionListCard(
                 MetricChip("CH₄ ${i.methanePpm}ppm")
                 MetricChip("CO ${i.coPpm}ppm")
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
+            ReviewStatusPill(i.reviewedBySupervisor)
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -338,9 +362,11 @@ private fun MetricChip(text: String) {
 private fun InspectionDetailPane(
     data: InspectionWithItems,
     settings: UserSettings,
+    isCurrentUserSupervisor: Boolean,
     showBackButton: Boolean,
     onBack: () -> Unit,
     onEdit: () -> Unit,
+    onReview: (String) -> Unit,
     onDelete: () -> Unit,
     onEscalate: (zoneId: Long, zoneName: String, title: String, detail: String) -> Unit,
 ) {
@@ -403,6 +429,16 @@ private fun InspectionDetailPane(
                 AirQualityBadge(i.airQualityStatus)
             }
         }
+
+        SupervisorReviewCard(
+            submittedByRole = i.submittedByRole,
+            reviewed = i.reviewedBySupervisor,
+            supervisorName = i.supervisorName,
+            supervisorComment = i.supervisorComment,
+            reviewedAt = i.reviewedAt,
+            isCurrentUserSupervisor = isCurrentUserSupervisor,
+            onSubmitReview = onReview,
+        )
 
         // Gas gauges card
         SafetyCard(modifier = Modifier.fillMaxWidth()) {

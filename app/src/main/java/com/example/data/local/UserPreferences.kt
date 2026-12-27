@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -15,6 +16,10 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "minequard_prefs")
 
 data class UserSettings(
+    val userRole: UserRole = UserRole.WORKER,
+    val hasSelectedRole: Boolean = false,
+    val siteCode: String = "",
+    val supervisorUid: String = "",
     val inspectorName: String = "",
     val badgeId: String = "",
     val mineSiteName: String = "",
@@ -27,6 +32,8 @@ data class UserSettings(
 
 class UserPreferencesRepository(private val context: Context) {
     private object Keys {
+        val USER_ROLE = stringPreferencesKey("user_role")
+        val HAS_SELECTED_ROLE = booleanPreferencesKey("has_selected_role")
         val INSPECTOR_NAME = stringPreferencesKey("inspector_name")
         val BADGE_ID = stringPreferencesKey("badge_id")
         val MINE_SITE_NAME = stringPreferencesKey("mine_site_name")
@@ -39,6 +46,8 @@ class UserPreferencesRepository(private val context: Context) {
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         UserSettings(
+            userRole = UserRole.from(prefs[Keys.USER_ROLE] ?: UserRole.WORKER.name),
+            hasSelectedRole = prefs[Keys.HAS_SELECTED_ROLE] ?: false,
             inspectorName = prefs[Keys.INSPECTOR_NAME] ?: "",
             badgeId = prefs[Keys.BADGE_ID] ?: "",
             mineSiteName = prefs[Keys.MINE_SITE_NAME] ?: "",
@@ -52,17 +61,30 @@ class UserPreferencesRepository(private val context: Context) {
         )
     }
 
+    suspend fun selectRole(role: UserRole, name: String? = null) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.USER_ROLE] = role.name
+            prefs[Keys.HAS_SELECTED_ROLE] = true
+            if (!name.isNullOrBlank()) {
+                prefs[Keys.INSPECTOR_NAME] = name.trim()
+            }
+        }
+    }
+
     suspend fun updateProfile(
         inspectorName: String,
         badgeId: String,
         mineSiteName: String,
         defaultShift: ShiftType,
+        userRole: UserRole,
     ) {
         context.dataStore.edit { prefs ->
             prefs[Keys.INSPECTOR_NAME] = inspectorName.trim()
             prefs[Keys.BADGE_ID] = badgeId.trim()
             prefs[Keys.MINE_SITE_NAME] = mineSiteName.trim()
             prefs[Keys.DEFAULT_SHIFT] = defaultShift.name
+            prefs[Keys.USER_ROLE] = userRole.name
+            prefs[Keys.HAS_SELECTED_ROLE] = true
         }
     }
 

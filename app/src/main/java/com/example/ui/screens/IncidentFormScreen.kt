@@ -322,13 +322,20 @@ fun IncidentFormScreen(
                                     zoneId = selectedZoneId,
                                     zoneName = zoneNameText.trim().ifEmpty { "Underground Zone" },
                                     depthMeters = depthText.toIntOrNull() ?: 0,
-                                    reportedBy = reportedBy.trim().ifEmpty { settings.inspectorName.ifBlank { "Inspector" } },
+                                    reportedBy = reportedBy.trim().ifEmpty {
+                                        settings.inspectorName.ifBlank { settings.userRole.label }
+                                    },
                                     description = description.trim(),
                                     immediateAction = immediateAction.trim(),
                                     photoUri = photoUri,
                                     reportedAt = existing?.reportedAt ?: System.currentTimeMillis(),
                                     resolvedAt = existing?.resolvedAt,
                                     resolutionNote = existing?.resolutionNote ?: "",
+                                    submittedByRole = existing?.submittedByRole ?: settings.userRole.name,
+                                    reviewedBySupervisor = existing?.reviewedBySupervisor ?: false,
+                                    supervisorName = existing?.supervisorName ?: "",
+                                    supervisorComment = existing?.supervisorComment ?: "",
+                                    reviewedAt = existing?.reviewedAt,
                                 ),
                             )
                         },

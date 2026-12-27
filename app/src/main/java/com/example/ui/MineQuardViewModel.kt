@@ -1,7 +1,6 @@
 package com.example.ui
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AirQualityStatus
 import com.example.data.local.IncidentEntity
@@ -12,23 +11,39 @@ import com.example.data.local.InspectionEntity
 import com.example.data.local.InspectionStatus
 import com.example.data.local.InspectionWithItems
 import com.example.data.local.LogPriority
-import com.example.data.local.MineQuardDatabase
 import com.example.data.local.ShiftLogEntity
 import com.example.data.local.ShiftType
 import com.example.data.local.UserPreferencesRepository
+import com.example.data.local.UserRole
 import com.example.data.local.UserSettings
 import com.example.data.local.ZoneEntity
-import com.example.data.repository.MineQuardRepository
-import com.example.data.util.EvidenceStorage
+import com.example.data.remote.MineQuardFirestoreRepository
+import com.example.data.remote.UserAccountDoc
+import com.example.data.remote.extractFirestoreError
 import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+sealed interface AccountGateState {
+    data object Loading : AccountGateState
+    data object NeedsSetup : AccountGateState
+    data class Ready(val account: UserAccountDoc) : AccountGateState
+    data class Error(val message: String) : AccountGateState
+}
 
 data class DashboardSummary(
     val overallMineStatus: MineSafetyState = MineSafetyState.SAFE,
@@ -38,10 +53,15 @@ data class DashboardSummary(
     val totalZonesCount: Int = 0,
     val totalCrewUnderground: Int = 0,
     val unacknowledgedLogsCount: Int = 0,
+    val unreviewedInspectionsCount: Int = 0,
+    val unreviewedIncidentsCount: Int = 0,
     val failedInspectionsCount: Int = 0,
     val latestAirReading: InspectionEntity? = null,
     val urgentUnackedLog: ShiftLogEntity? = null,
-)
+) {
+    val pendingWorkerReportsCount: Int
+        get() = unreviewedInspectionsCount + unreviewedIncidentsCount
+}
 
 enum class MineSafetyState(val label: String, val subtitle: String) {
     SAFE("All Systems Clear", "No critical open hazards or gas alerts"),
@@ -51,6 +71,11 @@ enum class MineSafetyState(val label: String, val subtitle: String) {
 
 data class MineQuardUiState(
     val isLoading: Boolean = true,
+    val accountState: AccountGateState = AccountGateState.Loading,
+    val isSubmittingAccount: Boolean = false,
+    val accountError: String? = null,
+    val accountProfile: UserAccountDoc? = null,
+    val siteTeam: List<UserAccountDoc> = emptyList(),
     val settings: UserSettings = UserSettings(),
     val zones: List<ZoneEntity> = emptyList(),
     val inspections: List<InspectionWithItems> = emptyList(),
@@ -59,29 +84,117 @@ data class MineQuardUiState(
     val summary: DashboardSummary = DashboardSummary(),
 )
 
-class MineQuardViewModel(application: Application) : AndroidViewModel(application) {
-    private val database = MineQuardDatabase.getInstance(application)
-    private val repository = MineQuardRepository(database)
-    private val preferences = UserPreferencesRepository(application)
+private data class SiteDataSnapshot(
+    val zones: List<ZoneEntity> = emptyList(),
+    val inspections: List<InspectionWithItems> = emptyList(),
+    val incidents: List<IncidentEntity> = emptyList(),
+    val shiftLogs: List<ShiftLogEntity> = emptyList(),
+    val siteTeam: List<UserAccountDoc> = emptyList(),
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MineQuardViewModel(
+    private val repository: MineQuardFirestoreRepository,
+    private val preferences: UserPreferencesRepository,
+    private val currentUserId: String,
+    private val onDeleteLocalPhoto: (String?) -> Unit = {},
+) : ViewModel() {
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
+    private val _isSubmittingAccount = MutableStateFlow(false)
+    private val _accountError = MutableStateFlow<String?>(null)
+    private val _retryTick = MutableStateFlow(0)
+
+    private val accountFlow: Flow<AccountGateState> = _retryTick.flatMapLatest {
+        repository.observeAccount(currentUserId)
+            .map<UserAccountDoc?, AccountGateState> { account ->
+                if (account == null) AccountGateState.NeedsSetup else AccountGateState.Ready(account)
+            }
+            .catch { error ->
+                val fsError = extractFirestoreError(error)
+                if (fsError == null && error is CancellationException) throw error
+                emit(AccountGateState.Error((fsError ?: error).localizedMessage ?: "Failed to load account"))
+            }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AccountGateState.Loading,
+    )
+
+    private val siteDataFlow: Flow<SiteDataSnapshot> = accountFlow.flatMapLatest { gate ->
+        if (gate !is AccountGateState.Ready) {
+            flowOf(SiteDataSnapshot())
+        } else {
+            val role = UserRole.from(gate.account.role)
+            combine(
+                repository.observeZones(currentUserId, role).catch { error ->
+                    handleStreamException(error, "zones")
+                    emit(emptyList())
+                },
+                repository.observeInspections(currentUserId, role).catch { error ->
+                    handleStreamException(error, "inspections")
+                    emit(emptyList())
+                },
+                repository.observeIncidents(currentUserId, role).catch { error ->
+                    handleStreamException(error, "incidents")
+                    emit(emptyList())
+                },
+                repository.observeShiftLogs(currentUserId, role).catch { error ->
+                    handleStreamException(error, "shift notes")
+                    emit(emptyList())
+                },
+                if (role == UserRole.SUPERVISOR) {
+                    repository.observeSiteTeam(currentUserId).catch { error ->
+                        handleStreamException(error, "team roster")
+                        emit(emptyList())
+                    }
+                } else {
+                    flowOf(emptyList())
+                },
+            ) { zones, inspections, incidents, logs, team ->
+                SiteDataSnapshot(zones, inspections, incidents, logs, team)
+            }
+        }
+    }
+
     val uiState: StateFlow<MineQuardUiState> = combine(
+        accountFlow,
         preferences.settingsFlow,
-        repository.zones,
-        repository.inspections,
-        repository.incidents,
-        repository.shiftLogs,
-    ) { settings, zones, inspections, incidents, logs ->
-        val summary = computeSummary(zones, inspections, incidents, logs)
+        siteDataFlow,
+        _isSubmittingAccount,
+        _accountError,
+    ) { gate, localSettings, data, submitting, errorMsg ->
+        val readyAccount = (gate as? AccountGateState.Ready)?.account
+        val mergedSettings = if (readyAccount != null) {
+            localSettings.copy(
+                userRole = UserRole.from(readyAccount.role),
+                hasSelectedRole = true,
+                siteCode = readyAccount.siteCode,
+                supervisorUid = readyAccount.supervisorUid,
+                inspectorName = readyAccount.displayName,
+                badgeId = readyAccount.badgeId,
+                mineSiteName = readyAccount.mineSiteName,
+                defaultShift = ShiftType.from(readyAccount.defaultShift),
+            )
+        } else {
+            localSettings.copy(hasSelectedRole = false)
+        }
+
+        val summary = computeSummary(data.zones, data.inspections, data.incidents, data.shiftLogs)
         MineQuardUiState(
-            isLoading = false,
-            settings = settings,
-            zones = zones,
-            inspections = inspections,
-            incidents = incidents,
-            shiftLogs = logs,
+            isLoading = gate is AccountGateState.Loading,
+            accountState = gate,
+            isSubmittingAccount = submitting,
+            accountError = errorMsg,
+            accountProfile = readyAccount,
+            siteTeam = data.siteTeam,
+            settings = mergedSettings,
+            zones = data.zones,
+            inspections = data.inspections,
+            incidents = data.incidents,
+            shiftLogs = data.shiftLogs,
             summary = summary,
         )
     }.stateIn(
@@ -89,6 +202,15 @@ class MineQuardViewModel(application: Application) : AndroidViewModel(applicatio
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = MineQuardUiState(),
     )
+
+    private fun handleStreamException(error: Throwable, label: String) {
+        val fsError = extractFirestoreError(error)
+        if (fsError == null && error is CancellationException) throw error
+        _events.tryEmit("Unable to sync $label: ${(fsError ?: error).localizedMessage ?: "Permission or network error"}")
+    }
+
+    private fun currentAccount(): UserAccountDoc? =
+        (uiState.value.accountState as? AccountGateState.Ready)?.account
 
     private fun computeSummary(
         zones: List<ZoneEntity>,
@@ -106,6 +228,8 @@ class MineQuardViewModel(application: Application) : AndroidViewModel(applicatio
         val inspectionsToday = inspections.count { it.inspection.createdAt >= dayAgo }
         val latestInspection = inspections.firstOrNull()?.inspection
         val unackedLogs = logs.filter { !it.acknowledged }
+        val unreviewedInspections = inspections.count { !it.inspection.reviewedBySupervisor }
+        val unreviewedIncidents = incidents.count { !it.reviewedBySupervisor }
         val urgentUnacked = unackedLogs.firstOrNull { it.priority == LogPriority.URGENT.name }
             ?: unackedLogs.firstOrNull { it.priority == LogPriority.WARNING.name }
 
@@ -127,25 +251,110 @@ class MineQuardViewModel(application: Application) : AndroidViewModel(applicatio
             totalZonesCount = zones.size,
             totalCrewUnderground = zones.sumOf { it.activeCrewCount },
             unacknowledgedLogsCount = unackedLogs.size,
+            unreviewedInspectionsCount = unreviewedInspections,
+            unreviewedIncidentsCount = unreviewedIncidents,
             failedInspectionsCount = failedInspections.size,
             latestAirReading = latestInspection,
             urgentUnackedLog = urgentUnacked,
         )
     }
 
-    fun saveZone(zone: ZoneEntity, onDone: (Long) -> Unit = {}) {
+    fun retryLoadAccount() {
+        _accountError.value = null
+        _retryTick.value += 1
+    }
+
+    fun createSupervisorAccount(
+        displayName: String,
+        mineSiteName: String,
+        siteCode: String,
+        badgeId: String,
+        contactEmail: String,
+        phoneNumber: String,
+        jobTitle: String,
+        emergencyContact: String,
+        defaultShift: ShiftType,
+    ) {
         viewModelScope.launch {
-            val id = repository.saveZone(zone)
-            _events.emit(if (zone.id == 0L) "Zone added locally" else "Zone updated")
-            onDone(id)
+            _isSubmittingAccount.value = true
+            _accountError.value = null
+            val result = repository.createSupervisorAccount(
+                displayName = displayName,
+                mineSiteName = mineSiteName,
+                rawSiteCode = siteCode,
+                badgeId = badgeId,
+                contactEmail = contactEmail,
+                phoneNumber = phoneNumber,
+                jobTitle = jobTitle,
+                emergencyContact = emergencyContact,
+                defaultShift = defaultShift,
+            )
+            _isSubmittingAccount.value = false
+            result.onSuccess {
+                _events.emit("Supervisor site ${it.siteCode} created")
+            }.onFailure { err ->
+                _accountError.value = err.localizedMessage ?: "Failed to create Supervisor account"
+            }
+        }
+    }
+
+    fun createWorkerAccount(
+        displayName: String,
+        siteCode: String,
+        badgeId: String,
+        contactEmail: String,
+        phoneNumber: String,
+        jobTitle: String,
+        emergencyContact: String,
+        defaultShift: ShiftType,
+    ) {
+        viewModelScope.launch {
+            _isSubmittingAccount.value = true
+            _accountError.value = null
+            val result = repository.createWorkerAccount(
+                displayName = displayName,
+                rawSiteCode = siteCode,
+                badgeId = badgeId,
+                contactEmail = contactEmail,
+                phoneNumber = phoneNumber,
+                jobTitle = jobTitle,
+                emergencyContact = emergencyContact,
+                defaultShift = defaultShift,
+            )
+            _isSubmittingAccount.value = false
+            result.onSuccess {
+                _events.emit("Joined site ${it.siteCode} as Mine Worker")
+            }.onFailure { err ->
+                _accountError.value = err.localizedMessage ?: "Failed to join mine site"
+            }
+        }
+    }
+
+    fun saveZone(zone: ZoneEntity, onDone: (Long) -> Unit = {}) {
+        val account = currentAccount() ?: run {
+            emitMessage("Please finish setting up your account first.")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.saveZone(account, zone)
+            result.onSuccess { id ->
+                _events.emit(if (zone.id == 0L) "Zone synced to site" else "Zone updated")
+                onDone(id)
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not save zone")
+            }
         }
     }
 
     fun deleteZone(zone: ZoneEntity, onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            repository.deleteZone(zone)
-            _events.emit("Zone deleted")
-            onDone()
+            val result = repository.deleteZone(zone)
+            result.onSuccess {
+                _events.emit("Zone deleted")
+                onDone()
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not delete zone")
+            }
         }
     }
 
@@ -154,17 +363,25 @@ class MineQuardViewModel(application: Application) : AndroidViewModel(applicatio
         items: List<InspectionCheckItemEntity>,
         onDone: (Long) -> Unit = {},
     ) {
+        val account = currentAccount() ?: run {
+            emitMessage("Please finish setting up your account first.")
+            return
+        }
         viewModelScope.launch {
             val previousPhoto = uiState.value.inspections
                 .find { it.inspection.id == inspection.id }
                 ?.inspection
                 ?.photoUri
-            val id = repository.saveInspection(inspection, items, uiState.value.settings)
-            if (previousPhoto != null && previousPhoto != inspection.photoUri) {
-                EvidenceStorage.deleteIfPrivateFile(previousPhoto, getApplication())
+            val result = repository.saveInspection(account, inspection, items, uiState.value.settings)
+            result.onSuccess { id ->
+                if (previousPhoto != null && previousPhoto != inspection.photoUri) {
+                    onDeleteLocalPhoto(previousPhoto)
+                }
+                _events.emit("Inspection sent to site")
+                onDone(id)
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not save inspection")
             }
-            _events.emit("Inspection saved")
-            onDone(id)
         }
     }
 
@@ -174,24 +391,36 @@ class MineQuardViewModel(application: Application) : AndroidViewModel(applicatio
                 .find { it.inspection.id == id }
                 ?.inspection
                 ?.photoUri
-            repository.deleteInspection(id)
-            EvidenceStorage.deleteIfPrivateFile(previousPhoto, getApplication())
-            _events.emit("Inspection removed")
-            onDone()
+            val result = repository.deleteInspection(id)
+            result.onSuccess {
+                onDeleteLocalPhoto(previousPhoto)
+                _events.emit("Inspection removed")
+                onDone()
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not delete inspection")
+            }
         }
     }
 
     fun saveIncident(incident: IncidentEntity, onDone: (Long) -> Unit = {}) {
+        val account = currentAccount() ?: run {
+            emitMessage("Please finish setting up your account first.")
+            return
+        }
         viewModelScope.launch {
             val previousPhoto = uiState.value.incidents
                 .find { it.id == incident.id }
                 ?.photoUri
-            val id = repository.saveIncident(incident)
-            if (previousPhoto != null && previousPhoto != incident.photoUri) {
-                EvidenceStorage.deleteIfPrivateFile(previousPhoto, getApplication())
+            val result = repository.saveIncident(account, incident)
+            result.onSuccess { id ->
+                if (previousPhoto != null && previousPhoto != incident.photoUri) {
+                    onDeleteLocalPhoto(previousPhoto)
+                }
+                _events.emit(if (incident.id == 0L) "Incident reported to supervisor" else "Incident updated")
+                onDone(id)
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not save incident")
             }
-            _events.emit(if (incident.id == 0L) "Incident logged" else "Incident updated")
-            onDone(id)
         }
     }
 
@@ -201,8 +430,12 @@ class MineQuardViewModel(application: Application) : AndroidViewModel(applicatio
         resolutionNote: String = incident.resolutionNote,
     ) {
         viewModelScope.launch {
-            repository.updateIncidentStatus(incident, newStatus, resolutionNote)
-            _events.emit("Status updated to ${newStatus.label}")
+            val result = repository.updateIncidentStatus(incident, newStatus, resolutionNote)
+            result.onSuccess {
+                _events.emit("Status updated to ${newStatus.label}")
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not update incident status")
+            }
         }
     }
 
@@ -211,40 +444,92 @@ class MineQuardViewModel(application: Application) : AndroidViewModel(applicatio
             val previousPhoto = uiState.value.incidents
                 .find { it.id == id }
                 ?.photoUri
-            repository.deleteIncident(id)
-            EvidenceStorage.deleteIfPrivateFile(previousPhoto, getApplication())
-            _events.emit("Incident deleted")
-            onDone()
+            val result = repository.deleteIncident(id)
+            result.onSuccess {
+                onDeleteLocalPhoto(previousPhoto)
+                _events.emit("Incident deleted")
+                onDone()
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not delete incident")
+            }
         }
     }
 
     fun addShiftLog(log: ShiftLogEntity, onDone: () -> Unit = {}) {
+        val account = currentAccount() ?: run {
+            emitMessage("Please finish setting up your account first.")
+            return
+        }
         viewModelScope.launch {
-            repository.addShiftLog(log)
-            _events.emit("Shift handover note saved")
-            onDone()
+            val result = repository.saveShiftLog(account, log.copy(id = 0L))
+            result.onSuccess {
+                _events.emit("Shift handover note sent")
+                onDone()
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not send shift note")
+            }
         }
     }
 
     fun updateShiftLog(log: ShiftLogEntity, onDone: () -> Unit = {}) {
+        val account = currentAccount() ?: run {
+            emitMessage("Please finish setting up your account first.")
+            return
+        }
         viewModelScope.launch {
-            repository.updateShiftLog(log)
-            _events.emit("Shift handover note updated")
-            onDone()
+            val result = repository.saveShiftLog(account, log)
+            result.onSuccess {
+                _events.emit("Shift handover note updated")
+                onDone()
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not update shift note")
+            }
         }
     }
 
     fun toggleShiftLogAcknowledged(log: ShiftLogEntity) {
         viewModelScope.launch {
-            repository.setShiftLogAcknowledged(log.id, !log.acknowledged)
-            _events.emit(if (!log.acknowledged) "Note acknowledged" else "Marked pending")
+            val result = repository.setShiftLogAcknowledged(log.id, !log.acknowledged)
+            result.onSuccess {
+                _events.emit(if (!log.acknowledged) "Note acknowledged" else "Marked pending")
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not update note acknowledgement")
+            }
         }
     }
 
     fun deleteShiftLog(id: Long) {
         viewModelScope.launch {
-            repository.deleteShiftLog(id)
-            _events.emit("Shift note removed")
+            val result = repository.deleteShiftLog(id)
+            result.onSuccess {
+                _events.emit("Shift note removed")
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not remove shift note")
+            }
+        }
+    }
+
+    fun markInspectionReviewed(inspection: InspectionEntity, comment: String) {
+        val account = currentAccount() ?: return
+        viewModelScope.launch {
+            val result = repository.markInspectionReviewed(account, inspection, comment)
+            result.onSuccess {
+                _events.emit("Inspection marked reviewed")
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not mark inspection reviewed")
+            }
+        }
+    }
+
+    fun markIncidentReviewed(incident: IncidentEntity, comment: String) {
+        val account = currentAccount() ?: return
+        viewModelScope.launch {
+            val result = repository.markIncidentReviewed(account, incident, comment)
+            result.onSuccess {
+                _events.emit("Incident reviewed & feedback sent")
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not save supervisor review")
+            }
         }
     }
 
@@ -252,11 +537,30 @@ class MineQuardViewModel(application: Application) : AndroidViewModel(applicatio
         inspectorName: String,
         badgeId: String,
         mineSiteName: String,
+        contactEmail: String,
+        phoneNumber: String,
+        jobTitle: String,
+        emergencyContact: String,
         defaultShift: ShiftType,
     ) {
+        val account = currentAccount() ?: return
         viewModelScope.launch {
-            preferences.updateProfile(inspectorName, badgeId, mineSiteName, defaultShift)
-            _events.emit("Inspector profile updated")
+            val result = repository.updateAccountProfile(
+                account = account,
+                displayName = inspectorName,
+                badgeId = badgeId,
+                mineSiteName = mineSiteName,
+                contactEmail = contactEmail,
+                phoneNumber = phoneNumber,
+                jobTitle = jobTitle,
+                emergencyContact = emergencyContact,
+                defaultShift = defaultShift,
+            )
+            result.onSuccess {
+                _events.emit("Profile updated")
+            }.onFailure { err ->
+                _events.emit(err.localizedMessage ?: "Could not update profile")
+            }
         }
     }
 

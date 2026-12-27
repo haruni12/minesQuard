@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +62,7 @@ import com.example.R
 import com.example.data.local.IncidentEntity
 import com.example.data.local.InspectionWithItems
 import com.example.data.local.ShiftLogEntity
+import com.example.data.local.UserRole
 import com.example.data.util.ReportFormatter
 import com.example.ui.MineQuardUiState
 import com.example.ui.MineSafetyState
@@ -67,6 +71,7 @@ import com.example.ui.components.IncidentStatusBadge
 import com.example.ui.components.InspectionStatusBadge
 import com.example.ui.components.PriorityBadge
 import com.example.ui.components.RefCodePill
+import com.example.ui.components.ReviewStatusPill
 import com.example.ui.components.SafetyCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SeverityBadge
@@ -104,6 +109,7 @@ fun DashboardScreen(
                 HeroBannerCard(
                     mineSiteName = uiState.settings.mineSiteName,
                     inspectorName = uiState.settings.inspectorName,
+                    userRole = uiState.settings.userRole,
                     defaultShift = uiState.settings.defaultShift.label,
                     totalCrew = summary.totalCrewUnderground,
                     onNewInspection = onNewInspection,
@@ -117,6 +123,21 @@ fun DashboardScreen(
                     state = summary.overallMineStatus,
                     onOpenEmergencyGuide = onOpenEmergencyGuide,
                 )
+            }
+
+            if (uiState.settings.userRole == UserRole.SUPERVISOR &&
+                (summary.pendingWorkerReportsCount > 0 || summary.unacknowledgedLogsCount > 0)
+            ) {
+                item {
+                    SupervisorInboxCard(
+                        unreviewedInspections = summary.unreviewedInspectionsCount,
+                        unreviewedIncidents = summary.unreviewedIncidentsCount,
+                        unackedLogs = summary.unacknowledgedLogsCount,
+                        onOpenInspections = onOpenInspections,
+                        onOpenIncidents = onOpenIncidents,
+                        onOpenHandover = onOpenHandover,
+                    )
+                }
             }
 
             if (summary.urgentUnackedLog != null) {
@@ -274,6 +295,7 @@ fun DashboardScreen(
 private fun HeroBannerCard(
     mineSiteName: String,
     inspectorName: String,
+    userRole: UserRole,
     defaultShift: String,
     totalCrew: Int,
     onNewInspection: () -> Unit,
@@ -363,9 +385,9 @@ private fun HeroBannerCard(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = if (inspectorName.isNotBlank()) {
-                            "$defaultShift Shift • Inspector $inspectorName"
+                            "$defaultShift Shift • ${userRole.label} • $inspectorName"
                         } else {
-                            "$defaultShift Shift • Set inspector profile in Settings"
+                            "$defaultShift Shift • ${userRole.label}"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color(0xFFCBD5E1),
@@ -460,6 +482,93 @@ private fun MineStatusBanner(
                 Icon(Icons.Filled.Shield, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Guide", color = fg, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SupervisorInboxCard(
+    unreviewedInspections: Int,
+    unreviewedIncidents: Int,
+    unackedLogs: Int,
+    onOpenInspections: () -> Unit,
+    onOpenIncidents: () -> Unit,
+    onOpenHandover: () -> Unit,
+) {
+    val safety = MineQuardThemeExtras.safety
+    SafetyCard(
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+        modifier = Modifier.testTag("supervisor_inbox_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SupervisorAccount,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "Supervisor Inbox",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = "Underground updates waiting for your review and feedback.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (unreviewedInspections > 0) {
+                    FilledTonalButton(
+                        onClick = onOpenInspections,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("inbox_inspections_button"),
+                    ) {
+                        Text("$unreviewedInspections Checks", maxLines = 1)
+                    }
+                }
+                if (unreviewedIncidents > 0) {
+                    FilledTonalButton(
+                        onClick = onOpenIncidents,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = safety.cautionContainer,
+                            contentColor = safety.caution,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("inbox_incidents_button"),
+                    ) {
+                        Text("$unreviewedIncidents Incidents", maxLines = 1)
+                    }
+                }
+                if (unackedLogs > 0) {
+                    FilledTonalButton(
+                        onClick = onOpenHandover,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("inbox_handover_button"),
+                    ) {
+                        Text("$unackedLogs Notes", maxLines = 1)
+                    }
+                }
             }
         }
     }
@@ -707,6 +816,7 @@ private fun AtmosphericSnapshotCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactIncidentRow(incident: IncidentEntity, onClick: () -> Unit) {
     val safety = MineQuardThemeExtras.safety
@@ -752,9 +862,13 @@ private fun CompactIncidentRow(incident: IncidentEntity, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     SeverityBadge(incident.severity)
                     IncidentStatusBadge(incident.status)
+                    ReviewStatusPill(incident.reviewedBySupervisor)
                 }
             }
         }
@@ -791,12 +905,21 @@ private fun CompactInspectionRow(data: InspectionWithItems, onClick: () -> Unit)
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${i.inspectorName} • ${ReportFormatter.formatRelativeTime(i.createdAt)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ReviewStatusPill(i.reviewedBySupervisor)
+                    Text(
+                        text = "${i.inspectorName} • ${ReportFormatter.formatRelativeTime(i.createdAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
             InspectionStatusBadge(i.overallStatus)
         }
