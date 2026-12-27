@@ -125,9 +125,6 @@ jobs:
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --stacktrace
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
-
       - name: Build Release APK
         env:
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -141,13 +138,12 @@ jobs:
           fi
           ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Prepare named APK outputs
+      - name: Prepare release APK output
         id: apks
         run: |
           rm -f "$GITHUB_WORKSPACE/my-upload-key.jks"
           mkdir -p release-outputs
           cp app/build/outputs/apk/release/app-release.apk release-outputs/MineQuard-Alter-release.apk
-          cp app/build/outputs/apk/debug/app-debug.apk release-outputs/MineQuard-Alter-debug.apk
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] && [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
             TAG="${{ github.event.inputs.release_tag }}"
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
@@ -157,11 +153,11 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APKs as workflow artifacts
+      - name: Upload release APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MineQuard-Alter-APKs-${{ steps.apks.outputs.tag }}
-          path: release-outputs/*.apk
+          name: MineQuard-Alter-APK-${{ steps.apks.outputs.tag }}
+          path: release-outputs/MineQuard-Alter-release.apk
           retention-days: 30
 
       - name: Publish GitHub Release with APK
@@ -173,12 +169,9 @@ jobs:
           generate_release_notes: true
           make_latest: "true"
           body: |
-            Automated Android build of **MineQuard Alter**.
+            Automated Android release build of **MineQuard Alter**.
             - `MineQuard-Alter-release.apk` — Release build
-            - `MineQuard-Alter-debug.apk` — Debug build
             - Signing mode: `${{ steps.signing.outputs.mode }}`
-          files: |
-            release-outputs/MineQuard-Alter-release.apk
-            release-outputs/MineQuard-Alter-debug.apk
+          files: release-outputs/MineQuard-Alter-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
